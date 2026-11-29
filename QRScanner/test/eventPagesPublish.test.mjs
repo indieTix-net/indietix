@@ -153,6 +153,18 @@ test('the nightly run finds venues from venue-sites/ and rebuilds them', async (
   assert.ok(store.has(`${SITE}events/pages-test-movie/2030-06-07-1900.html`));
 });
 
+test('claiming a web address publishes its event pages; moving to a new name removes the old ones', async () => {
+  // Start with no address: the venue claims one in Client Settings
+  store.clear();
+  await setConfig({ SITE_SUBDOMAIN: null });
+  const claim = (name) => ctx.request('PUT', '/api/client/site-address', { token: ctx.clientToken, body: { name } });
+  assert.equal((await claim('testvenue')).status, 200);
+  assert.ok(store.has(`${SITE}events/pages-test-movie/2030-06-07-1900.html`));
+  assert.equal((await claim('newvenue')).status, 200);
+  assert.deepEqual(pagePaths(), [], 'the old name keeps no event pages');
+  assert.ok(store.has('venue-sites/newvenue/events/pages-test-movie/2030-06-07-1900.html'));
+});
+
 test('PUBLIC_EVENT_PAGES is a Client Settings key', async () => {
   await ctx.request('PUT', '/api/client', { token: ctx.clientToken, body: { contactName: 'Test Contact', clientEmail: 'contact@example.com', configuration: { PUBLIC_EVENT_PAGES: 'true' } } });
   const config = (await ctx.request('GET', '/api/client', { token: ctx.clientToken })).json;

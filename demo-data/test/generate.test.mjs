@@ -184,3 +184,44 @@ test('bad sizes are refused with a readable message', () => {
   assert.throws(() => resolveOptions({ months: 0 }), /months must be/);
   assert.throws(() => generateDemo({ ...options, tickets: 1000, customers: 5000, ordersPerCustomer: 3 }), /orders need at least as many tickets/);
 });
+
+// ---- every data model is in the demo ----
+// A new table or column in the venue schema (clientSetup-Teardown's
+// createDatabaseObjects) fails this test until the demo either fills it or
+// lists it below with the reason, so a freshly loaded demo always shows
+// every feature. See the README's "Adding a data model".
+const NOT_SEEDED = {
+  Client: 'kept from onboarding; the demo merges its settings in',
+  NoTicketOrder: "getSquareOrders' record of concession sales; empty is normal",
+  ApiKey: 'keys are made in Client Settings; a demo key would be a working credential',
+  ApiIdempotency: 'replay records for API keys',
+  PrivacyRequest: 'log of real privacy requests',
+  CheckInLog: 'filled by scanning on the demo',
+  MarketingSchedule: 'schedules are made on the Marketing page'
+};
+// Columns the database fills itself (its defaults are right for the demo).
+const DEFAULTED_COLUMNS = {
+  Users: ['CreatedDate', 'UpdatedDate']
+};
+
+test('every venue table and column is filled by the demo or listed with a reason', async () => {
+  const { rows } = await client.query(`
+    SELECT c.table_name AS t, c.column_name AS c, c.column_default AS d, c.is_nullable AS n
+      FROM information_schema.columns c JOIN information_schema.tables t USING (table_schema, table_name)
+     WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'`);
+  const tables = new Set(rows.map(r => r.t));
+  const unaccounted = [...tables].filter(t => !(t in demo.tables) && !(t in NOT_SEEDED));
+  assert.deepEqual(unaccounted, [], 'new venue tables: seed them in src/generate.mjs or add them to NOT_SEEDED');
+  const missing = rows
+    .filter(r => r.t in demo.tables && demo.tables[r.t].length)
+    .filter(r => !(r.c in demo.tables[r.t][0]) && !(DEFAULTED_COLUMNS[r.t] || []).includes(r.c))
+    .map(r => `${r.t}.${r.c}`);
+  assert.deepEqual(missing, [], 'new columns: fill them in src/generate.mjs or add them to DEFAULTED_COLUMNS');
+});
+
+test('public event pages: on in the settings, and one upcoming show is kept off them', () => {
+  assert.equal(demo.settings.PUBLIC_EVENT_PAGES, 'true');
+  const hidden = demo.tables.Event.filter(e => e.PublicListing === false);
+  assert.equal(hidden.length, 1);
+  assert.equal(hidden[0].Status, 'active');
+});

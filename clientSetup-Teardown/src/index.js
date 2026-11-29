@@ -265,10 +265,16 @@ async function deleteVenueSite(clientUsername, siteName) {
       console.log(`Web address ${siteName} belongs to ${owner}, not ${clientUsername}; left alone`);
       return 'none';
     }
-    const page = await s3Client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix }));
-    const objects = (page.Contents || []).map(obj => ({ Key: obj.Key })).filter(obj => obj.Key.startsWith(prefix));
-    if (objects.length > 0) {
-      await s3Client.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: objects } }));
+    // Every page of the listing: public event pages can pass 1,000 files
+    const objects = [];
+    let ContinuationToken;
+    do {
+      const page = await s3Client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, ContinuationToken }));
+      objects.push(...(page.Contents || []).map(obj => ({ Key: obj.Key })).filter(obj => obj.Key.startsWith(prefix)));
+      ContinuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (ContinuationToken);
+    for (let i = 0; i < objects.length; i += 1000) {
+      await s3Client.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: objects.slice(i, i + 1000) } }));
     }
     console.log(`Freed web address ${siteName} (${objects.length} file(s))`);
     return objects.length;

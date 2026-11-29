@@ -586,7 +586,9 @@ export function generateDemo({ seed = 20260401, now = new Date(), clientId, site
     EVENT_DESCRIPTORS: ['Closed Caption', '21+', 'All Ages', 'Q&A After'],
     ROOM_CAPACITY: { [DEMO_VENUE.rooms.main]: 220, [DEMO_VENUE.rooms.studio]: 60, [DEMO_VENUE.rooms.lounge]: 150 }, ENFORCE_CAPACITY: 'true',
     LEGAL_NAME: DEMO_VENUE.legalName, LEGAL_SHORT_NAME: DEMO_VENUE.name, LEGAL_ADDRESS: `100 Example Street, ${DEMO_VENUE.city} 00000`,
-    LEGAL_PHONE: '(785) 555-0100', LEGAL_EMAIL: 'hello@example.com', LEGAL_STATE: 'Kansas', LEGAL_COURT_COUNTY: 'Example County'
+    LEGAL_PHONE: '(785) 555-0100', LEGAL_EMAIL: 'hello@example.com', LEGAL_STATE: 'Kansas', LEGAL_COURT_COUNTY: 'Example County',
+    // Public event pages at <web address>/events/ once the venue has a web address
+    PUBLIC_EVENT_PAGES: 'true'
   };
 
   const native = buildNativeEvents(nativeRand, shows, tickets, now);
@@ -635,8 +637,12 @@ function buildNativeEvents(rand, shows, tickets, now) {
       ID: events.length + 1, Kind: item.type === 'Movie' ? 'movie' : 'event', Title: item.name, EventType: item.type,
       Distributor: item.distributor, ImdbID: null,
       Description: item.type === 'Movie' ? `${item.name.replace(/ \(\d{4}\)$/, '')} in the ${item.room} at ${DEMO_VENUE.name}.` : `Live in ${item.room} at ${DEMO_VENUE.name}.`,
-      PosterUrl: null, Status: upcoming ? 'active' : 'archived', CreatedBy: 'demo', CreatedAt: createdAt, UpdatedAt: createdAt
+      PosterUrl: null, Status: upcoming ? 'active' : 'archived', CreatedBy: 'demo', CreatedAt: createdAt, UpdatedAt: createdAt,
+      // The first upcoming live show is kept off the public event pages
+      // (Showtimes page "Don't list publicly"), so the demo shows both.
+      PublicListing: true
     };
+    if (upcoming && event.Kind === 'event' && !events.some(e => e.PublicListing === false)) event.PublicListing = false;
     events.push(event);
     link('event', event.ID, 'ITEM', item.productId);
     link('event', event.ID, 'MODIFIER_LIST', rand.squareId());

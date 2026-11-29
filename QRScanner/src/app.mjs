@@ -2963,6 +2963,8 @@ async function publishVenueSite(name, clientId, config = {}) {
 async function releaseVenueSite(name, clientId) {
   if (await siteNameOwner(name) !== clientId) return;
   const folder = venueSiteFolder(name);
+  // Its public event pages go too (PUBLIC EVENT PAGES), before the name is free
+  await syncEventPageFiles(name, {});
   await s3.deleteObjects({
     Bucket: staticSiteBucket(),
     Delete: { Objects: ['site.json', ...LEGAL_PAGES.map(page => `${page}.html`)].map(file => ({ Key: `${folder}${file}` })) }
@@ -3068,6 +3070,8 @@ app.put('/api/client/site-address', requireAuth, requireClientAuth, async (req, 
         console.warn(`Could not release old venue site ${oldName}: ${error.message}`);
       }
     }
+    // Event pages for the new address (if the venue has them turned on)
+    await refreshEventPages(clientId, { config: configuration });
     console.log(`Venue ${clientId} web address set to ${url}${oldName && oldName !== name ? ` (was ${oldName})` : ''}`);
     return res.json({ success: true, subdomain: name, url, uploadsUpdated });
   } catch (error) {

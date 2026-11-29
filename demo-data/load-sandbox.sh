@@ -63,5 +63,11 @@ for file in "$work"/sql/*.sql; do
   printf '  loading %s\n' "$(basename "$file")"
   run_sql "$file"
 done
+# Public event pages are rebuilt from the new shows (QRScanner's nightly
+# task, run now; it skips venues without a web address or with pages off).
+aws lambda invoke --function-name "${ENV_PREFIX}-qrscanner" --cli-binary-format raw-in-base64-out --cli-read-timeout 120 \
+  --payload '{"indietixTask": "rebuild-event-pages"}' "${aws_args[@]}" "$work/pages.json" >/dev/null \
+  && echo "  event pages rebuilt: $(head -c 300 "$work/pages.json")" \
+  || echo "  event pages not rebuilt (they will be tonight)"
 echo
 echo "Demo venue $client is loaded: $site/login.html"

@@ -72,3 +72,24 @@ test('deleteVenueSite: an S3 error is reported, not thrown', async () => {
   S3Client.prototype.send = async () => { throw new Error('Access Denied'); };
   assert.equal(await deleteVenueSite('VENUE1', 'thunderbeaver'), false);
 });
+
+test('deleteVenueSite: reads every page of a big folder (event pages) and deletes in batches of 1,000', async () => {
+  const keys = Array.from({ length: 1500 }, (_, i) => ({ Key: `venue-sites/thunderbeaver/events/show/${i}.html` }));
+  const pages = [
+    { Contents: keys.slice(0, 1000), IsTruncated: true, NextContinuationToken: 'PAGE2' },
+    { Contents: keys.slice(1000), IsTruncated: false }
+  ];
+  listing = undefined;
+  const send = S3Client.prototype.send;
+  S3Client.prototype.send = async function (command) {
+    if (command.constructor.name === 'ListObjectsV2Command') {
+      calls.push({ name: 'ListObjectsV2Command', input: command.input });
+      return pages.shift();
+    }
+    return send.call(this, command);
+  };
+  assert.equal(await deleteVenueSite('VENUE1', 'thunderbeaver'), 1500);
+  assert.equal(calls.filter(c => c.name === 'ListObjectsV2Command')[1].input.ContinuationToken, 'PAGE2');
+  const batches = calls.filter(c => c.name === 'DeleteObjectsCommand').map(c => c.input.Delete.Objects.length);
+  assert.deepEqual(batches, [1000, 500]);
+});
