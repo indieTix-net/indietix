@@ -526,10 +526,9 @@ function slugify(title) {
   return (title || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
 }
 
+// The item's Square Online page (square-api-lib builds the address)
 function getPurchaseUrl(clientConfig, item) {
-  if (!clientConfig.ECOMMERCE_SITE_URL) return null;
-  const name = item.item_data?.name || '';
-  return `${clientConfig.ECOMMERCE_SITE_URL}/product/${slugify(name)}/${item.id}`;
+  return squareApi.squareOnlineItemUrl(clientConfig.ECOMMERCE_SITE_URL, item.item_data?.name, item.id);
 }
 
 // Square variations are embedded on the item object itself (children of

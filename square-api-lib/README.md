@@ -16,6 +16,7 @@ Every Lambda that talked to Square built its own URLs and auth headers: about 50
 - Catalog helpers: `retrieveCatalogObject`, `deleteCatalogObject`, `upsertCatalogObject`, `archiveItem`, `unarchiveItem` (sends the whole item back; all throw on non-OK), and `uploadCatalogImage` (multipart `POST /v2/catalog/images`, "file" then "request" part; returns the raw Response).
 - `squareApiBase()`: `SQUARE_API_BASE` (sandbox) or Square's production address, read on every call.
 - `isSquareSandbox()`: whether that base is Square's sandbox (QRScanner uses it for dashboard links and the OAuth page).
+- `squareOnlineItemUrl(storeUrl, name, itemId)`: the Square Online page that sells an item (`<store>/product/<slug>/<itemId>`; a store address ending in `/product` still gives one). null without a store address or item id. Used for calendar events, marketing posts and public event pages.
 
 Every call takes the venue's Square access token as its first argument. Nothing is read from module state, so one venue's token can't end up on another venue's call. No missing-token check and no `Square-Version` header, matching the code it replaced.
 

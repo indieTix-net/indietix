@@ -25,7 +25,7 @@ import { initializeModelForClient as initializeUserModel } from './models/user.m
 import { encryptPasswordResetToken, decryptPasswordResetToken, isPasswordResetTokenValid, sealToken, openToken } from './utils/crypto-utils.mjs';
 import { buildDataFilterWhereClause, normalizeEventType, eventExactPattern, eventContainsPattern } from './utils/data-filter-utils.mjs';
 import { LEGAL_PAGES, renderLegalPage } from './utils/legal.mjs';
-import { buildEventPages, squareStoreItemUrl, EVENT_PAGES_FOLDER } from './utils/event-pages.mjs';
+import { buildEventPages, EVENT_PAGES_FOLDER } from './utils/event-pages.mjs';
 import { boxOfficeFileNames, buildRtsCsv, buildEborXml } from './utils/box-office-files.mjs';
 import { buildZip } from './utils/zip.mjs';
 import { parseShowtimeLabel, createDraftEvent, publishEventLinks, discardDraftEvent, validateRoomCapacity, ShowtimeError, listEvents, getEventWithShowings, addShowing, editShowing, setShowingSeats, cancelShowing, importFromSquare, getEventDetails, editEventDetails, deleteEvent, showingsForTickets, syncShowingSales, readShowtimeSeats, loadPublicEvents, setPublicListing } from './utils/native-events.mjs';
@@ -3161,6 +3161,33 @@ function eventPagesVenue(name, config) {
   };
 }
 
+// ---- EVENT TICKET LINKS (per POS provider) ----
+// Where a public event page's "Buy tickets" goes, by the POS an event is
+// sold through (ExternalCatalogLink.Provider). Each provider says whether
+// the venue is connected to it and builds the store link from its own
+// helpers; a new POS adds one entry here. A venue not connected to a
+// provider (the demo has no Square) gets no link from it: its item ids
+// aren't real.
+const EVENT_TICKET_LINKS = {
+  square: {
+    connected: (config) => Boolean(config.SQUARE_ACCESS_TOKEN),
+    itemUrl: (config, event, externalId) => squareApi.squareOnlineItemUrl(config.ECOMMERCE_SITE_URL, event.title, externalId)
+  }
+};
+
+// The first catalog item (oldest link first) whose provider is connected
+// and can link to it; null when none can.
+function eventTicketUrl(config, event) {
+  for (const item of event.catalogItems || []) {
+    const provider = EVENT_TICKET_LINKS[item.provider];
+    if (!provider || !provider.connected(config)) continue;
+    const url = provider.itemUrl(config, event, item.externalId);
+    if (url) return url;
+  }
+  return null;
+}
+// ---- END EVENT TICKET LINKS ----
+
 /**
  * Rebuild one venue's public event pages.
  * @param {string|null} clientId the venue (its database name); null = read it from `pool`
@@ -3185,10 +3212,7 @@ async function refreshEventPages(clientId, { pool, config } = {}) {
       const result = await syncEventPageFiles(name, {});
       return { skipped: 'turned off', ...result };
     }
-    const events = (await loadPublicEvents(pool)).map((e) => ({
-      ...e, // No Square connection (a demo venue): its item ids aren't real, so no link
-      ticketUrl: config.SQUARE_ACCESS_TOKEN ? squareStoreItemUrl(config.ECOMMERCE_SITE_URL, e.title, e.squareItemId) : null
-    }));
+    const events = (await loadPublicEvents(pool)).map((e) => ({ ...e, ticketUrl: eventTicketUrl(config, e) }));
     const { files, showingPages } = buildEventPages({ venue: eventPagesVenue(name, config), events, now: Date.now() });
     const result = await syncEventPageFiles(name, files);
     if (result.written || result.deleted) {
@@ -6074,7 +6098,7 @@ if (shouldCreateCalendarEvents && !isCalendarConfigured(globalConfig[spec.calend
       // No store address set yet: the calendar event gets no ticket link
       if (itemDetailsResponse.ok && globalConfig.ECOMMERCE_SITE_URL) {
         const itemDetails = await itemDetailsResponse.json();
-        squareItemUrl = globalConfig.ECOMMERCE_SITE_URL+`/product/${data.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}/${itemId}`;
+        squareItemUrl = squareApi.squareOnlineItemUrl(globalConfig.ECOMMERCE_SITE_URL, data.title, itemId);
         console.log(`Square item URL: ${squareItemUrl}`);
       }
     } catch (urlError) {
@@ -7264,9 +7288,7 @@ app.post('/api/marketing/posts/:postId/regenerate-caption', requireAuth, require
     const item = itemData.object;
 
     const linkChannels = ['email', 'facebook'];
-    const purchaseUrl = globalConfig.ECOMMERCE_SITE_URL
-      ? `${globalConfig.ECOMMERCE_SITE_URL}/product/${(item.item_data?.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-')}/${item.id}`
-      : null;
+    const purchaseUrl = squareApi.squareOnlineItemUrl(globalConfig.ECOMMERCE_SITE_URL, item.item_data?.name, item.id);
     const linkInstruction = linkChannels.includes(post.Channel)
       ? `Include this purchase link naturally: ${purchaseUrl || '(no link available)'}`
       : `Do not include a raw URL -- this platform doesn't support clickable links in captions. End with something like "link in bio" instead.`;

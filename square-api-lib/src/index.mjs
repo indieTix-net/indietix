@@ -37,6 +37,21 @@ export function isSquareSandbox() {
 }
 // ---- END SQUARE API BASE ----
 
+// ---- SQUARE ONLINE STORE LINKS ----
+// The Square Online page that sells a catalog item:
+// <store>/product/<name-slug>/<itemId>. storeUrl is the venue's
+// ECOMMERCE_SITE_URL; one saved with /product on the end (Liberty Hall's
+// is) still gives a single /product. Square can't open the page with a
+// variation or modifier (showtime) already chosen. null without a store
+// address or item id.
+export function squareOnlineItemUrl(storeUrl, name, itemId) {
+  const base = String(storeUrl || '').trim().replace(/\/+$/, '').replace(/\/product$/i, '');
+  if (!/^https?:\/\/[^/]/i.test(base) || !itemId) return null;
+  const slug = String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  return `${base}/product/${slug}/${encodeURIComponent(itemId)}`;
+}
+// ---- END SQUARE ONLINE STORE LINKS ----
+
 /**
  * Call any Square REST endpoint and return the raw fetch Response.
  *
