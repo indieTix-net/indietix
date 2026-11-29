@@ -275,6 +275,7 @@ export async function getEventWithShowings(pool, eventId) {
     return {
       id: e.ID, kind: e.Kind, title: e.Title, eventType: e.EventType, distributor: e.Distributor, status: e.Status,
       description: e.Description || '', posterUrl: e.PosterUrl || null, ticketsEver: ever.rows[0].n,
+      publicListing: e.PublicListing !== false,
       showings: showings.rows.map((s) => ({
         id: s.ID, label: s.Label, startsAt: s.StartsAtText, venue: s.Venue, descriptors: s.Descriptors,
         status: s.Status, capacity: s.Capacity, heldSeats: s.HeldSeats, sold: s.Sold, isPast: s.IsPast,
@@ -1096,5 +1097,65 @@ async function saveImportedEvent(pool, plan, roomCapacities) {
   }
 }
 // ---- END SQUARE IMPORT ----
+
+// ---- PUBLIC EVENT PAGES DATA ----
+// Everything utils/event-pages.mjs needs for a venue's public pages: active
+// events not marked "Don't list publicly", their ticket types, Square item
+// ID, and showings from a week back on (with sold counts, so a showing at
+// capacity reads as sold out even when capacity isn't enforced).
+// Returns [] for a venue database without the native events tables.
+export async function loadPublicEvents(pool) {
+  try {
+    const events = (await pool.query(`SELECT * FROM "Event" WHERE "Status" = 'active' ORDER BY "ID"`)).rows
+      .filter((e) => e.PublicListing !== false);
+    if (events.length === 0) return [];
+    const ids = events.map((e) => e.ID);
+    const types = (await pool.query(
+      `SELECT "EventID", "Name", "PriceCents" FROM "TicketType" WHERE "EventID" = ANY($1::int[]) ORDER BY "SortOrder", "ID"`, [ids])).rows;
+    const items = (await pool.query(
+      `SELECT "EntityID", "ExternalID" FROM "ExternalCatalogLink"
+       WHERE "EntityType" = 'event' AND "ExternalType" = 'ITEM' AND "DeletedAt" IS NULL AND "EntityID" = ANY($1::int[])`, [ids])).rows;
+    const soldAll = SOLD_SQL.replace('WHERE s."EventID" = $1', 'WHERE s."EventID" = ANY($1::int[])');
+    const showings = (await pool.query(`
+      SELECT s."ID", s."EventID", s."StartsAt"::text AS "StartsAtText", s."Venue", s."Descriptors", s."Status",
+             s."Capacity", s."HeldSeats", COALESCE(sold."Sold", 0) AS "Sold"
+      FROM "Showing" s LEFT JOIN (${soldAll}) sold ON sold."ShowingID" = s."ID"
+      WHERE s."EventID" = ANY($1::int[]) AND s."StartsAt" >= ${CHICAGO_NOW} - INTERVAL '8 days'
+      ORDER BY s."StartsAt", s."ID"`, [ids, NOT_SOLD])).rows;
+    return events.map((e) => ({
+      id: e.ID,
+      kind: e.Kind,
+      title: e.Title,
+      description: e.Description || '',
+      posterUrl: e.PosterUrl || '',
+      squareItemId: items.find((i) => i.EntityID === e.ID)?.ExternalID || null,
+      ticketTypes: types.filter((t) => t.EventID === e.ID).map((t) => ({ name: t.Name, priceCents: t.PriceCents })),
+      showings: showings.filter((s) => s.EventID === e.ID).map((s) => ({
+        id: s.ID,
+        startsAt: s.StartsAtText,
+        room: s.Venue,
+        descriptors: s.Descriptors,
+        status: s.Status,
+        soldOut: s.Capacity !== null && s.Sold >= s.Capacity - s.HeldSeats
+      }))
+    }));
+  } catch (error) {
+    if (error.code === UNDEFINED_TABLE) return [];
+    throw error;
+  }
+}
+
+// "Don't list publicly" for one event (the column comes from the
+// 2026-11-28 migration; 42703 = it isn't there yet).
+export async function setPublicListing(pool, eventId, listed) {
+  try {
+    const r = await pool.query(`UPDATE "Event" SET "PublicListing" = $2, "UpdatedAt" = NOW() WHERE "ID" = $1 AND "Status" <> 'draft' RETURNING "ID"`, [eventId, listed === true]);
+    if (r.rowCount === 0) throw new ShowtimeError(404, 'Event not found');
+  } catch (error) {
+    if (error.code === '42703') throw new ShowtimeError(503, 'Public listing is not set up for this venue yet (its database needs the 2026-11-28 update).');
+    throw wrapMissingTables(error);
+  }
+}
+// ---- END PUBLIC EVENT PAGES DATA ----
 
 // ---- END NATIVE EVENTS ----

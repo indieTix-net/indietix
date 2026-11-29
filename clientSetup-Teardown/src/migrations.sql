@@ -1417,3 +1417,12 @@ CREATE INDEX IF NOT EXISTS "CheckInLog_QRCodeProductID_idx" ON public."CheckInLo
 CREATE INDEX IF NOT EXISTS "CheckInLog_CreatedAt_idx" ON public."CheckInLog" ("CreatedAt");
 
 COMMIT;
+
+-- ============================================================
+-- 2026-11-28: Event.PublicListing -- "Don't list publicly"
+-- ============================================================
+-- false = this event gets no public event page (QRScanner PUBLIC EVENT
+-- PAGES). Must match createDatabaseObjects in src/index.js. QRScanner
+-- treats a missing column as "listed", so this can run before or after
+-- that deploy.
+ALTER TABLE public."Event" ADD COLUMN IF NOT EXISTS "PublicListing" BOOLEAN NOT NULL DEFAULT true;

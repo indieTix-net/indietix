@@ -97,6 +97,7 @@
         $('event-meta').textContent = [event.kind === 'movie' ? 'Movie' : 'Event', event.eventType, event.distributor, event.status === 'archived' ? 'Archived in Square (add a showtime to put it back on sale)' : null]
             .filter((part, i, all) => part && all.findIndex((p) => String(p).toLowerCase() === String(part).toLowerCase()) === i) // no "Movie · Movie"
             .join(' · ');
+        $('hide-public').checked = event.publicListing === false;
         const body = $('showings-body');
         body.replaceChildren();
         if (event.showings.length === 0) {
@@ -430,12 +431,29 @@
         }
     }
 
+    // "Don't list publicly": saved right away (PUBLIC EVENT PAGES in app.mjs).
+    async function savePublicListing() {
+        if (!currentEvent) return;
+        const box = $('hide-public');
+        box.disabled = true;
+        try {
+            await api('PUT', `/api/events/${currentEvent.id}/public-listing`, { listed: !box.checked });
+            currentEvent.publicListing = !box.checked;
+        } catch (error) {
+            box.checked = currentEvent.publicListing === false;
+            await UIDialogs.showMessage({ type: 'error', title: 'Could not save', message: error.message });
+        } finally {
+            box.disabled = false;
+        }
+    }
+
     document.addEventListener('DOMContentLoaded', async () => {
         $('import-btn').addEventListener('click', runImport);
         $('edit-details-btn').addEventListener('click', openDetails);
         $('details-close').addEventListener('click', closeDetails);
         $('details-form').addEventListener('submit', saveDetails);
         $('delete-event-btn').addEventListener('click', deleteCurrentEvent);
+        $('hide-public').addEventListener('change', savePublicListing);
         $('event-select').addEventListener('change', (e) => showEvent(e.target.value));
         $('show-archived').addEventListener('change', () => loadEvents($('event-select').value));
         $('showtime-form').addEventListener('submit', submitForm);

@@ -32,6 +32,12 @@ Under **Theater Settings**, choose **Upload Logo** to use your own on the staff 
 
 Each venue can pick its own address, like yourvenue.indietix.net, under **Square Payment Settings → Your IndieTix web address** (or at signup), then **Save Address**. Its login page fills in the Client ID, and its terms and privacy pages show the venue's own details (entered under **Terms & Privacy Pages**).
 
+## Public event pages
+
+Under **Square Payment Settings**, below your web address, tick **Public event pages** and choose **Save Changes** to list your upcoming shows at yourvenue.indietix.net/events/. Each show gets its own page, and each showtime gets a page with the details Google uses to show events in search: date and time, your address, prices, sold out or cancelled, and a **Buy tickets** link to the show in your Square Online store (the **E-Commerce Site URL** setting; set it to your store's address first, or the pages have no Buy tickets link). Pages update when you add a movie or event, change showtimes or seats, or a showing sells out, and again every night. Past showings drop off a week after the show.
+
+To keep one show off the public pages, open it on the **Showtimes** page and tick **Don't list publicly**. To have Google find the pages sooner, add yourvenue.indietix.net/events/sitemap.xml in Google Search Console.
+
 ## API keys
 
 Partners and kiosks can sell or look up tickets through IndieTix's public API with a key made under **API Keys**. Each key has its own permissions and can be limited to certain events; it's shown once when made, so store it safely. Revoke a key to stop it working.
