@@ -1,6 +1,6 @@
 # demo-data
 
-A made-up venue, **The Marquee** (a cinema with a live music room in fictional Riverton, KS), for showing IndieTix to people or trying it out: orders, tickets, customers, text opt-ins and sent-text logs, marketing posts, staff logins, box-office report data, and the Showtimes page's shows (each title with its ticket types and showtimes, room seats, held seats and sold counts). By default it has 18 months of history, about 7,600 tickets, 4,400 orders and 2,150 customers, at least as busy as a real single-venue cinema. The size and kind of venue can be changed (below).
+A made-up venue, **The Marquee** (a cinema with a live music room in fictional Riverton, KS), for showing IndieTix to people or trying it out: orders, tickets, customers, text opt-ins and sent-text logs, marketing posts, staff logins, box-office report data, the Showtimes page's shows (each title with its ticket types and showtimes, room seats, held seats and sold counts), and public event pages (on, with one upcoming show kept off them). By default it has 18 months of history, about 7,600 tickets, 4,400 orders and 2,150 customers, at least as busy as a real single-venue cinema. The size and kind of venue can be changed (below).
 
 Everyone in it is invented. Emails use the reserved `example.com`/`.org`/`.net` domains, phone numbers sit in the 555-0100 to 555-0199 range set aside for fiction, and IP addresses come from the documentation ranges, so nothing can reach a real inbox or phone. Repertory titles are public-domain films; the new releases, live acts and distributors are invented. The tests check all of this.
 
@@ -59,3 +59,18 @@ node bin/build-sql.mjs --client demo --database-url <that url> --tickets-per-liv
 Log in with the venue's client ID plus one of these usernames. The venue's own login (client ID and its secret) has full access.
 
 The demo isn't connected to Square, so pages that talk to Square (adding a movie or event, refunds, marketing item lists) show an error rather than changing anything.
+
+## Public event pages
+
+The demo turns on public event pages (`PUBLIC_EVENT_PAGES`). They are published once the venue has a web address (Client Settings, in an environment with `VENUE_SITE_DOMAIN` set), and `load-sandbox.sh` rebuilds them after loading. Test environments have no wildcard addresses, so view them at `<static site>/venue-sites/<name>/events/`. The demo has no Square, so the pages have no Buy tickets link.
+
+## Adding a data model
+
+The demo should always show every feature, so a new table or column in the venue schema (`clientSetup-Teardown`'s `createDatabaseObjects`) needs demo data in the same change:
+
+1. Fill it in `src/generate.mjs`: rows go in the `tables` object `generateDemo` returns (in load order), new settings in `settings`. Keep it made up (reserved emails, 555-01xx phones, documentation IPs) and relative to `now`.
+2. Add a new table to `RESET_TABLES`, so loading again resets it.
+3. If it really shouldn't be seeded (a log of real requests, a working credential), add it to `NOT_SEEDED` in `test/generate.test.mjs` with the reason; a column the database fills itself goes in `DEFAULTED_COLUMNS`.
+
+`test/generate.test.mjs` fails until one of these is done for every table and column. Then run the new migration on the demo venue and load it again.
+

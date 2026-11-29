@@ -25,9 +25,10 @@ import { initializeModelForClient as initializeUserModel } from './models/user.m
 import { encryptPasswordResetToken, decryptPasswordResetToken, isPasswordResetTokenValid, sealToken, openToken } from './utils/crypto-utils.mjs';
 import { buildDataFilterWhereClause, normalizeEventType, eventExactPattern, eventContainsPattern } from './utils/data-filter-utils.mjs';
 import { LEGAL_PAGES, renderLegalPage } from './utils/legal.mjs';
+import { buildEventPages, squareStoreItemUrl, EVENT_PAGES_FOLDER } from './utils/event-pages.mjs';
 import { boxOfficeFileNames, buildRtsCsv, buildEborXml } from './utils/box-office-files.mjs';
 import { buildZip } from './utils/zip.mjs';
-import { parseShowtimeLabel, createDraftEvent, publishEventLinks, discardDraftEvent, validateRoomCapacity, ShowtimeError, listEvents, getEventWithShowings, addShowing, editShowing, setShowingSeats, cancelShowing, importFromSquare, getEventDetails, editEventDetails, deleteEvent, showingsForTickets, syncShowingSales, readShowtimeSeats } from './utils/native-events.mjs';
+import { parseShowtimeLabel, createDraftEvent, publishEventLinks, discardDraftEvent, validateRoomCapacity, ShowtimeError, listEvents, getEventWithShowings, addShowing, editShowing, setShowingSeats, cancelShowing, importFromSquare, getEventDetails, editEventDetails, deleteEvent, showingsForTickets, syncShowingSales, readShowtimeSeats, loadPublicEvents, setPublicListing } from './utils/native-events.mjs';
 import { normalizeSubject, findSubjectRecords, previewRecords, exportRecords, redactRecords, subjectFingerprint, summarizeRecords } from './utils/privacy-requests.mjs';
 import { sendSms, buildMessageBody, normalizeToE164, maskForDisplay } from 'sms-utils';
 // Shared QR-gen/PDF-overlay logic (see ../../ticket-pdf-lib) -- comes from
@@ -2574,7 +2575,7 @@ const CLIENT_SETTINGS_KEYS = [
   'TICKET_FILENAME', 'SENDER_EMAIL', 'OWNER_BCC_EMAIL', 'WALKUP_PHONE', 'ONE_PER_EMAIL_ITEMS',
   'LEGAL_NAME', 'LEGAL_SHORT_NAME', 'LEGAL_ADDRESS', 'LEGAL_PHONE', 'LEGAL_EMAIL',
   'LEGAL_STATE', 'LEGAL_COURT_COUNTY', 'SALES_TAX_RATE', 'SCREEN_NUMBERS',
-  'MOVIE_TICKET_TYPES', 'EVENT_TICKET_TYPES', 'MOVIE_DISTRIBUTOR', 'EVENT_DISTRIBUTOR', 'ROOM_CAPACITY', 'ENFORCE_CAPACITY',
+  'MOVIE_TICKET_TYPES', 'EVENT_TICKET_TYPES', 'MOVIE_DISTRIBUTOR', 'EVENT_DISTRIBUTOR', 'ROOM_CAPACITY', 'ENFORCE_CAPACITY', 'PUBLIC_EVENT_PAGES',
   'META_PAGE_ACCESS_TOKEN', 'META_PAGE_ID', 'META_IG_BUSINESS_ID', 'TIKTOK_ACCESS_TOKEN',
   'TIKTOK_REFRESH_TOKEN', 'TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET', 'TIKTOK_PRIVACY_LEVEL'
 ];
@@ -2962,6 +2963,8 @@ async function publishVenueSite(name, clientId, config = {}) {
 async function releaseVenueSite(name, clientId) {
   if (await siteNameOwner(name) !== clientId) return;
   const folder = venueSiteFolder(name);
+  // Its public event pages go too (PUBLIC EVENT PAGES), before the name is free
+  await syncEventPageFiles(name, {});
   await s3.deleteObjects({
     Bucket: staticSiteBucket(),
     Delete: { Objects: ['site.json', ...LEGAL_PAGES.map(page => `${page}.html`)].map(file => ({ Key: `${folder}${file}` })) }
@@ -3004,7 +3007,10 @@ async function refreshVenueSite(clientId, config) {
     await publishVenueSite(config.SITE_SUBDOMAIN, clientId, config);
   } catch (error) {
     console.warn(`Could not refresh venue site ${config.SITE_SUBDOMAIN}: ${error.message}`);
+    return;
   }
+  // The event pages show the venue's name, logo, address and store link.
+  await refreshEventPages(clientId, { config });
 }
 
 app.get('/api/client/site-address', requireAuth, requireClientAuth, async (req, res) => {
@@ -3064,6 +3070,8 @@ app.put('/api/client/site-address', requireAuth, requireClientAuth, async (req, 
         console.warn(`Could not release old venue site ${oldName}: ${error.message}`);
       }
     }
+    // Event pages for the new address (if the venue has them turned on)
+    await refreshEventPages(clientId, { config: configuration });
     console.log(`Venue ${clientId} web address set to ${url}${oldName && oldName !== name ? ` (was ${oldName})` : ''}`);
     return res.json({ success: true, subdomain: name, url, uploadsUpdated });
   } catch (error) {
@@ -3086,6 +3094,147 @@ app.get('/api/public/site-address/check', async (req, res) => {
   }
 });
 // ---- END VENUE WEB ADDRESS ----
+
+// ---- PUBLIC EVENT PAGES ----
+// A venue with PUBLIC_EVENT_PAGES on and a claimed web address (VENUE WEB
+// ADDRESS) gets public pages for its upcoming shows at
+// <name>.<domain>/events/: a list, a page per show and a page per showing
+// with Google event data (utils/event-pages.mjs, EVENT_PAGES_PLAN.md).
+// Rebuilt whole after anything that changes them; a manifest of each file's
+// hash means only changed files are written and stale ones deleted. Turning
+// the setting off removes them. Never throws: a failed rebuild logs
+// EVENT_PAGES_FAILED and the next one catches up (plus the nightly run).
+const eventPagesOn = (config) => config.PUBLIC_EVENT_PAGES === true || config.PUBLIC_EVENT_PAGES === 'true';
+const eventPagesManifestKey = (name) => `${venueSiteFolder(name)}${EVENT_PAGES_FOLDER}manifest.json`;
+const sha1 = (text) => crypto.createHash('sha1').update(text).digest('hex');
+
+async function readEventPagesManifest(name) {
+  try {
+    const object = await s3.getObject({ Bucket: staticSiteBucket(), Key: eventPagesManifestKey(name) }).promise();
+    return JSON.parse(object.Body.toString('utf8')).files || {};
+  } catch (error) {
+    if (error.code === 'NoSuchKey' || error.code === 'NotFound') return {};
+    throw error;
+  }
+}
+
+// Writes `files` ({path: body}, relative to events/'s parent) and deletes
+// anything the last publish wrote that isn't in it. Returns counts.
+async function syncEventPageFiles(name, files) {
+  const Bucket = staticSiteBucket();
+  const folder = venueSiteFolder(name);
+  const previous = await readEventPagesManifest(name);
+  const hashes = Object.fromEntries(Object.entries(files).map(([path, body]) => [path, sha1(body)]));
+  const changed = Object.keys(files).filter((path) => previous[path] !== hashes[path]);
+  const removed = Object.keys(previous).filter((path) => !(path in files) && path.startsWith(EVENT_PAGES_FOLDER));
+  for (let i = 0; i < changed.length; i += 10) {
+    await Promise.all(changed.slice(i, i + 10).map((path) => s3.putObject({
+      Bucket,
+      Key: `${folder}${path}`,
+      Body: files[path],
+      ContentType: path.endsWith('.xml') ? 'application/xml; charset=utf-8' : 'text/html; charset=utf-8',
+      CacheControl: 'public, max-age=300'
+    }).promise()));
+  }
+  for (let i = 0; i < removed.length; i += 1000) {
+    await s3.deleteObjects({ Bucket, Delete: { Objects: removed.slice(i, i + 1000).map((path) => ({ Key: `${folder}${path}` })) } }).promise();
+  }
+  if (Object.keys(files).length === 0) {
+    await s3.deleteObject({ Bucket, Key: eventPagesManifestKey(name) }).promise().catch(() => {});
+  } else if (changed.length || removed.length) {
+    await s3.putObject({
+      Bucket, Key: eventPagesManifestKey(name), Body: JSON.stringify({ files: hashes }),
+      ContentType: 'application/json', CacheControl: 'no-store'
+    }).promise();
+  }
+  return { written: changed.length, deleted: removed.length };
+}
+
+function eventPagesVenue(name, config) {
+  const siteUrl = venueSiteUrl(name);
+  const logo = config.LOGO_FILE || DEFAULT_LOGO_FILE;
+  return {
+    name: config.WEB_HEADER_COMPANY || config.THEATER_NAME || config.LEGAL_SHORT_NAME || name,
+    address: config.LEGAL_ADDRESS || '',
+    siteUrl,
+    logoUrl: /^https?:\/\//i.test(logo) ? logo : `${siteUrl}/${logo.replace(/^\/+/, '')}`
+  };
+}
+
+/**
+ * Rebuild one venue's public event pages.
+ * @param {string|null} clientId the venue (its database name); null = read it from `pool`
+ * @param {{pool?, config?}} [opts] an open pool / current config, if the caller has them
+ * @returns {Promise<{skipped?: string, pages?: number, written?: number, deleted?: number}>}
+ */
+async function refreshEventPages(clientId, { pool, config } = {}) {
+  if (!venueSitesEnabled()) return { skipped: 'web addresses are off' };
+  let ownPool = null;
+  try {
+    if (!pool) pool = ownPool = await createClientDbConnection(clientId);
+    if (!config || !clientId) {
+      // One Client row per venue database (same read as the showing sync).
+      const row = (await pool.query(`SELECT "clientID", "configuration" FROM "Client" WHERE "configuration" IS NOT NULL LIMIT 1`)).rows[0] || {};
+      config = config || row.configuration || {};
+      clientId = clientId || row.clientID;
+    }
+    const name = config.SITE_SUBDOMAIN;
+    if (!name) return { skipped: 'no web address' };
+    if (await siteNameOwner(name) !== clientId) return { skipped: 'web address not owned' };
+    if (!eventPagesOn(config)) {
+      const result = await syncEventPageFiles(name, {});
+      return { skipped: 'turned off', ...result };
+    }
+    const events = (await loadPublicEvents(pool)).map((e) => ({
+      ...e, // No Square connection (a demo venue): its item ids aren't real, so no link
+      ticketUrl: config.SQUARE_ACCESS_TOKEN ? squareStoreItemUrl(config.ECOMMERCE_SITE_URL, e.title, e.squareItemId) : null
+    }));
+    const { files, showingPages } = buildEventPages({ venue: eventPagesVenue(name, config), events, now: Date.now() });
+    const result = await syncEventPageFiles(name, files);
+    if (result.written || result.deleted) {
+      console.log(`Event pages for ${clientId} (${name}): ${showingPages} showing pages, ${result.written} written, ${result.deleted} deleted`);
+    }
+    return { pages: showingPages, ...result };
+  } catch (error) {
+    console.error(`EVENT_PAGES_FAILED: ${clientId}: ${error.message}`);
+    return { skipped: 'failed' };
+  } finally {
+    if (ownPool) await ownPool.end().catch(() => {});
+  }
+}
+
+// The nightly run (index.mjs, a scheduled {"indietixTask": "rebuild-event-pages"}):
+// every venue that has claimed a web address, found from the site.json
+// files in venue-sites/ (no shared venue list). Drops past showings and
+// picks up sell-outs getSquareOrders made.
+export async function rebuildAllEventPages() {
+  if (!venueSitesEnabled()) return { venues: 0 };
+  const owners = new Set();
+  let ContinuationToken;
+  do {
+    const page = await s3.listObjectsV2({ Bucket: staticSiteBucket(), Prefix: 'venue-sites/', Delimiter: '/', ContinuationToken }).promise();
+    for (const prefix of page.CommonPrefixes || []) {
+      const name = prefix.Prefix.slice('venue-sites/'.length, -1);
+      const owner = await siteNameOwner(name).catch(() => null);
+      if (owner && /^[A-Za-z0-9]+$/.test(owner)) owners.add(owner);
+    }
+    ContinuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+  } while (ContinuationToken);
+  const results = {};
+  for (const clientId of owners) results[clientId] = await refreshEventPages(clientId);
+  console.log(`Nightly event pages: ${JSON.stringify(results)}`);
+  return { venues: owners.size, results };
+}
+
+// "Don't list publicly" on the Showtimes page.
+app.put('/api/events/:eventId/public-listing', requireAuth, requirePermission('edit'), (req, res) =>
+  withShowtimePool(req, res, async (pool) => {
+    const { eventId } = showtimeIds(req);
+    if (typeof req.body?.listed !== 'boolean') throw new ShowtimeError(400, 'listed must be true or false');
+    await setPublicListing(pool, eventId, req.body.listed);
+    return { success: true, listed: req.body.listed };
+  }));
+// ---- END PUBLIC EVENT PAGES ----
 
 // ---- SQUARE OAUTH ----
 // "Connect Square": a venue authorizes the IndieTix Square app (OAuth code
@@ -5868,6 +6017,8 @@ const createItemResponse = await squareApi.squareFetch(accessToken, '/v2/catalog
           variations: createItemData.catalog_object.item_data?.variations
         });
         nativePublished = true;
+        // A new show gets its public event pages (if the venue has them on).
+        await refreshEventPages(null, { pool: nativePool });
       } catch (nativeError) {
         console.error(`NATIVE_EVENT_LINK_FAILED: "${data.title}" was created in Square (${createItemData.catalog_object.id}) but IndieTix could not save its copy:`, nativeError.message);
         nativeNote = ' IndieTix could not save its own copy of this item (it still sells and makes tickets).';
@@ -5920,7 +6071,8 @@ if (shouldCreateCalendarEvents && !isCalendarConfigured(globalConfig[spec.calend
         method: 'GET'
       });
       
-      if (itemDetailsResponse.ok) {
+      // No store address set yet: the calendar event gets no ticket link
+      if (itemDetailsResponse.ok && globalConfig.ECOMMERCE_SITE_URL) {
         const itemDetails = await itemDetailsResponse.json();
         squareItemUrl = globalConfig.ECOMMERCE_SITE_URL+`/product/${data.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}/${itemId}`;
         console.log(`Square item URL: ${squareItemUrl}`);
@@ -6074,10 +6226,13 @@ async function syncShowingsAfterTicketChange(pool, { ticketIds, orderId }) {
     const showings = await showingsForTickets(pool, ids);
     if (showings.length === 0) return [];
     const config = (await pool.query(`SELECT "configuration" FROM "Client" WHERE "configuration" IS NOT NULL LIMIT 1`)).rows[0]?.configuration || {};
-    return await syncShowingSales(pool, showings, {
+    const synced = await syncShowingSales(pool, showings, {
       accessToken: config.SQUARE_ACCESS_TOKEN,
       enforceCapacity: config.ENFORCE_CAPACITY === true || config.ENFORCE_CAPACITY === 'true'
     });
+    // Sold out / back on sale shows on the public event pages.
+    await refreshEventPages(null, { pool, config });
+    return synced;
   } catch (error) {
     if (error.code !== '42P01') console.error(`SHOWING_SYNC_FAILED: after a ticket change: ${error.message}`);
     return [];
@@ -6091,6 +6246,8 @@ async function withShowtimePool(req, res, work) {
     pool = await createClientDbConnection(req.user.dbName);
     await getClientConfiguration(pool, req.user.dbName);
     const result = await work(pool, globalConfig);
+    // Any change on the Showtimes page can change the public event pages.
+    if (req.method !== 'GET' && !(result && result.dryRun)) await refreshEventPages(req.user.dbName, { pool });
     res.json(result);
   } catch (error) {
     if (error instanceof ShowtimeError) return res.status(error.status).json({ error: error.message });

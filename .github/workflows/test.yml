@@ -45,6 +45,7 @@ jobs:
             QRScanner:
               - '.github/workflows/test.yml'
               - 'QRScanner/**'
+              - 'infrastructure/static-site/venue-legal-pages.js'
               - 'sms-utils/**'
               - 'ticket-pdf-lib/**'
               - 'square-api-lib/**'

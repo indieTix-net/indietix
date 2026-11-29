@@ -118,6 +118,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const targetCategoriesInput = document.getElementById('target-categories');
     const sendSmsInput = document.getElementById('send-sms');
     const enforceCapacityInput = document.getElementById('enforce-capacity');
+    const publicEventPagesInput = document.getElementById('public-event-pages');
     const useFtpInput = document.getElementById('use-ftp');
     
     // FTP fields
@@ -849,6 +850,7 @@ document.addEventListener('DOMContentLoaded', function() {
         // Checkbox fields
         sendSmsInput.checked = config.SEND_SMS === 'true';
         enforceCapacityInput.checked = config.ENFORCE_CAPACITY === true || config.ENFORCE_CAPACITY === 'true';
+        if (publicEventPagesInput) publicEventPagesInput.checked = config.PUBLIC_EVENT_PAGES === true || config.PUBLIC_EVENT_PAGES === 'true';
         useFtpInput.checked = config.USE_FTP === 'true';
         
         // Show/hide FTP settings based on checkbox
@@ -946,6 +948,7 @@ document.addEventListener('DOMContentLoaded', function() {
         config.TARGET_CATEGORIES = targetCategoriesInput.value.trim();
         config.SEND_SMS = sendSmsInput.checked ? 'true' : 'false';
         config.ENFORCE_CAPACITY = enforceCapacityInput.checked ? 'true' : 'false';
+        if (publicEventPagesInput) config.PUBLIC_EVENT_PAGES = publicEventPagesInput.checked ? 'true' : 'false';
         config.USE_FTP = useFtpInput.checked ? 'true' : 'false';
         
         // FTP settings

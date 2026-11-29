@@ -265,10 +265,16 @@ async function deleteVenueSite(clientUsername, siteName) {
       console.log(`Web address ${siteName} belongs to ${owner}, not ${clientUsername}; left alone`);
       return 'none';
     }
-    const page = await s3Client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix }));
-    const objects = (page.Contents || []).map(obj => ({ Key: obj.Key })).filter(obj => obj.Key.startsWith(prefix));
-    if (objects.length > 0) {
-      await s3Client.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: objects } }));
+    // Every page of the listing: public event pages can pass 1,000 files
+    const objects = [];
+    let ContinuationToken;
+    do {
+      const page = await s3Client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, ContinuationToken }));
+      objects.push(...(page.Contents || []).map(obj => ({ Key: obj.Key })).filter(obj => obj.Key.startsWith(prefix)));
+      ContinuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (ContinuationToken);
+    for (let i = 0; i < objects.length; i += 1000) {
+      await s3Client.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: objects.slice(i, i + 1000) } }));
     }
     console.log(`Freed web address ${siteName} (${objects.length} file(s))`);
     return objects.length;
@@ -855,6 +861,7 @@ async function createDatabaseObjects(dbConfig, clientUsername, theaterId, theate
   "ImdbID" VARCHAR(20),
   "Description" TEXT,
   "PosterUrl" TEXT,
+  "PublicListing" BOOLEAN NOT NULL DEFAULT true,
   "Status" VARCHAR(20) NOT NULL DEFAULT 'draft' CHECK ("Status" IN ('draft', 'active', 'archived')),
   "CreatedBy" VARCHAR(100),
   "CreatedAt" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1192,6 +1199,7 @@ async function insertClientRecord(dbConfig, clientUsername, clientData) {
       "EVENT_LOCATIONS": ["Main Auditorium"],
       "SALES_TAX_RATE": "",                                   // optional: percent included in ticket prices, split out of Gross in box-office reports (blank = no tax)
       "ROOM_CAPACITY": {},
+      "PUBLIC_EVENT_PAGES": "false",                          // "true" = public event pages with Google event data at <SITE_SUBDOMAIN>.<domain>/events/ (QRScanner PUBLIC EVENT PAGES); needs a claimed web address
       "ENFORCE_CAPACITY": "false",                            // "true" = getSquareOrders removes a showtime from Square when it's sold out (sold reaches capacity minus held seats). Off until the venue's capacities are set                                    // optional: {"room name": seats}; each new showing starts with its room's seats (blank/missing = no limit). Rooms are EVENT_LOCATIONS
       "SCREEN_NUMBERS": {},                                   // optional: {"text in a ticket's venue": "screen number"} for box-office reports; no match = screen 1
       "MOVIE_TICKET_TYPES": "",                               // optional: JSON [{"name":"Adult","price":"12.50"}] for Add Movie's ticket types (blank = Child 10.00, Adult 12.50, Senior 11.00)
@@ -1249,7 +1257,9 @@ async function insertClientRecord(dbConfig, clientUsername, clientData) {
       "TICKET_SMS_FILENAME": "ticket_vertical.pdf",
       "TICKET_SMS_ORIENTATION": "vertical",
       "PASSWORD_RESET_SECRET": crypto.randomBytes(32).toString('hex'), // unique per client — do not share this value across clients
-      "ECOMMERCE_SITE_URL": "https://shop.libertyhall.net",
+      // The venue's own Square Online store address (Client Settings); blank
+      // until set, so a new venue's links never point at another venue's store.
+      "ECOMMERCE_SITE_URL": "",
 
       // ---- SMS / 10DLC opt-in configuration ----
       // SMS sender brand is "IndieTix" globally; campaign and origination number
@@ -1346,6 +1356,7 @@ async function insertClientRecord(dbConfig, clientUsername, clientData) {
         "SCREEN_NUMBERS",
         "ROOM_CAPACITY",
         "ENFORCE_CAPACITY",
+        "PUBLIC_EVENT_PAGES",
         "MOVIE_TICKET_TYPES",
         "EVENT_TICKET_TYPES",
         "MOVIE_DISTRIBUTOR",

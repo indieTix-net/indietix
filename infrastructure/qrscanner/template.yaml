@@ -57,6 +57,14 @@ Resources:
             'Fn::Sub': '${EnvPrefix}-PrivateSubnetA'
           - !ImportValue
             'Fn::Sub': '${EnvPrefix}-PrivateSubnetB'
+      # Nightly rebuild of venues' public event pages (QRScanner PUBLIC
+      # EVENT PAGES; index.mjs runs it instead of a web request).
+      Events:
+        NightlyEventPages:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: cron(30 9 * * ? *)  # 09:30 UTC, 3:30-4:30 AM Chicago
+            Input: '{"indietixTask": "rebuild-event-pages"}'
       FunctionUrlConfig:
         AuthType: NONE
         Cors:
