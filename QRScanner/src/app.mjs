@@ -3186,7 +3186,8 @@ async function refreshEventPages(clientId, { pool, config } = {}) {
       return { skipped: 'turned off', ...result };
     }
     const events = (await loadPublicEvents(pool)).map((e) => ({
-      ...e, ticketUrl: squareStoreItemUrl(config.ECOMMERCE_SITE_URL, e.title, e.squareItemId)
+      ...e, // No Square connection (a demo venue): its item ids aren't real, so no link
+      ticketUrl: config.SQUARE_ACCESS_TOKEN ? squareStoreItemUrl(config.ECOMMERCE_SITE_URL, e.title, e.squareItemId) : null
     }));
     const { files, showingPages } = buildEventPages({ venue: eventPagesVenue(name, config), events, now: Date.now() });
     const result = await syncEventPageFiles(name, files);

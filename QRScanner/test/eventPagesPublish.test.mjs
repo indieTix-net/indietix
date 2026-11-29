@@ -165,6 +165,13 @@ test('claiming a web address publishes its event pages; moving to a new name rem
   assert.ok(store.has('venue-sites/newvenue/events/pages-test-movie/2030-06-07-1900.html'));
 });
 
+test('a venue without a Square connection gets no ticket links', async () => {
+  await setConfig({ SQUARE_ACCESS_TOKEN: '' });
+  await listPublicly(true);
+  assert.equal(eventData('events/pages-test-movie/2030-06-07-1900.html').offers.url, undefined);
+  await setConfig({ SQUARE_ACCESS_TOKEN: 'test-square-access-token' });
+});
+
 test('PUBLIC_EVENT_PAGES is a Client Settings key', async () => {
   await ctx.request('PUT', '/api/client', { token: ctx.clientToken, body: { contactName: 'Test Contact', clientEmail: 'contact@example.com', configuration: { PUBLIC_EVENT_PAGES: 'true' } } });
   const config = (await ctx.request('GET', '/api/client', { token: ctx.clientToken })).json;

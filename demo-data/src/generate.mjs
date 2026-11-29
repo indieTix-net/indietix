@@ -575,6 +575,7 @@ export function generateDemo({ seed = 20260401, now = new Date(), clientId, site
   // this venue, and Square-backed pages say Square isn't connected.
   const settings = {
     SQUARE_ACCESS_TOKEN: '', SQUARE_SIGNATURE_KEY: '',
+    ECOMMERCE_SITE_URL: '', // no Square Online store, so no Buy tickets links
     WEB_HEADER_COMPANY: DEMO_VENUE.name, THEATER_NAME: DEMO_VENUE.name, SEND_SMS: 'false', USE_FTP: 'false',
     LOGO_FILE: demoLogoPath(clientId), // assets/marquee-logo.png, uploaded by load-sandbox.sh
     SALES_TAX_RATE: '8.5', SCREEN_NUMBERS: { studio: '2' },
