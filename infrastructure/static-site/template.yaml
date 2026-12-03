@@ -54,6 +54,30 @@ Resources:
           CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # AWS Managed-CachingOptimized
           ResponseHeadersPolicyId: !Ref StaticSiteNoCacheHeaders
           Compress: true
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt StaticSiteFolderIndex.FunctionMetadata.FunctionARN
+
+  # /help/ -> /help/index.html (S3 has no folder index). Source and notes:
+  # static-site/folder-index.js; a test keeps this copy identical to it.
+  StaticSiteFolderIndex:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub "${EnvPrefix}-static-folder-index"
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Folder addresses get index.html; /help goes to /help/
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        function handler(event) {
+          var request = event.request;
+          var uri = request.uri;
+          if (uri === '/help') {
+            return { statusCode: 301, statusDescription: 'Moved Permanently', headers: { location: { value: '/help/' } } };
+          }
+          if (uri.length > 1 && uri.charAt(uri.length - 1) === '/') request.uri = uri + 'index.html';
+          return request;
+        }
 
   # Browsers check back before reusing a page or script (a cheap 304 when
   # unchanged), so a deploy is picked up on the next load instead of whenever
