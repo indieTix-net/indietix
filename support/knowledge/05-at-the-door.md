@@ -11,8 +11,11 @@ Checking people in: the scanner, looking tickets up by hand, today's numbers, co
 3. Point the camera at the ticket's QR code, on the buyer's phone screen or a printout. The **Scan Result** shows the ticket and whether it's valid.
 4. With **Auto Check-in** on, a valid ticket is checked in the moment it's scanned. With it off, confirm each check-in yourself. **Sound** plays a tone on each scan.
 
-- Scanning a ticket twice shows "already checked in", not an error.
+- A successful scan shows the movie or event and its showtime, so you can check it's for the show at the door.
+- Scanning a ticket twice shows "already checked in", with who checked it in and when, not an error.
+- **A ticket for a different show** (another day, or a show more than 4 hours before or after this one) isn't checked in straight away. The scanner says "This ticket is for another day", "an earlier show" or "a later show" and waits: choose **Admit anyway** to let them in, or **Don't admit**. Admitting anyway is recorded as an override.
 - Refunded, cancelled and transferred tickets are refused.
+- Every check-in, check-out and refusal is recorded with the login (or API key) that did it, so a question about who let someone in can be answered later.
 - **A USB or Bluetooth handheld scanner** also works: use the search box on **Manual Checkin / List Tickets**, since most handheld scanners type like a keyboard.
 
 ## Check in by hand

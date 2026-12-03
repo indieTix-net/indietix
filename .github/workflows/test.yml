@@ -46,6 +46,8 @@ jobs:
               - '.github/workflows/test.yml'
               - 'QRScanner/**'
               - 'infrastructure/static-site/venue-legal-pages.js'
+              - 'infrastructure/static-site/folder-index.js'
+              - 'infrastructure/static-site/template.yaml'
               - 'sms-utils/**'
               - 'ticket-pdf-lib/**'
               - 'square-api-lib/**'

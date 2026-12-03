@@ -42,6 +42,7 @@ Open **Showtimes** and pick a movie or event. The table lists each showtime with
 - **Add a showtime:** fill in the form under the table (**Date**, **Time**, **Room**, any extras, **Capacity** and **Held seats**) and choose **Add showtime**. It goes on sale in Square right away. Adding one to an archived show puts the show back on sale.
 - **Change a showtime:** choose **Change time** on its row to change the date, time, room or extras. This only works before any ticket is sold for it, because sold tickets show the old time; once one is sold, cancel it and add a new one instead.
 - **Change the seats:** choose **Seats** on its row. Capacity and held seats can change at any time, even after sales, but never to fewer than are already sold.
+- **Shows made in Square before IndieTix had a Showtimes page:** choose **Bring in existing Square items**. It first lists which items and showtimes it found, and any it couldn't read; choose **Bring them in** to add them. Nothing changes in Square (except that, with **Stop selling a showtime when it's full** on, showtimes already full come off sale), tickets already sold are matched to their showtimes, and it's safe to run again.
 - **Cancel a showtime:** choose **Cancel showtime**. It comes off sale online and at the register. **Tickets already sold are not refunded**: the message says how many there are, so you can refund them on **List Orders**. Cancelling a show's last upcoming showtime archives it in Square.
 
 ## Edit or delete a movie or event
