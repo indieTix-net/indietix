@@ -1100,8 +1100,8 @@ async function saveImportedEvent(pool, plan, roomCapacities) {
 
 // ---- PUBLIC EVENT PAGES DATA ----
 // Everything utils/event-pages.mjs needs for a venue's public pages: active
-// events not marked "Don't list publicly", their ticket types, Square item
-// ID, and showings from a week back on (with sold counts, so a showing at
+// events not marked "Don't list publicly", their ticket types, the POS
+// items they're sold as, and showings from a week back on (with sold counts, so a showing at
 // capacity reads as sold out even when capacity isn't enforced).
 // Returns [] for a venue database without the native events tables.
 export async function loadPublicEvents(pool) {
@@ -1113,8 +1113,9 @@ export async function loadPublicEvents(pool) {
     const types = (await pool.query(
       `SELECT "EventID", "Name", "PriceCents" FROM "TicketType" WHERE "EventID" = ANY($1::int[]) ORDER BY "SortOrder", "ID"`, [ids])).rows;
     const items = (await pool.query(
-      `SELECT "EntityID", "ExternalID" FROM "ExternalCatalogLink"
-       WHERE "EntityType" = 'event' AND "ExternalType" = 'ITEM' AND "DeletedAt" IS NULL AND "EntityID" = ANY($1::int[])`, [ids])).rows;
+      `SELECT "EntityID", "Provider", "ExternalID" FROM "ExternalCatalogLink"
+       WHERE "EntityType" = 'event' AND "ExternalType" = 'ITEM' AND "DeletedAt" IS NULL AND "EntityID" = ANY($1::int[])
+       ORDER BY "ID"`, [ids])).rows;
     const soldAll = SOLD_SQL.replace('WHERE s."EventID" = $1', 'WHERE s."EventID" = ANY($1::int[])');
     const showings = (await pool.query(`
       SELECT s."ID", s."EventID", s."StartsAt"::text AS "StartsAtText", s."Venue", s."Descriptors", s."Status",
@@ -1128,7 +1129,8 @@ export async function loadPublicEvents(pool) {
       title: e.Title,
       description: e.Description || '',
       posterUrl: e.PosterUrl || '',
-      squareItemId: items.find((i) => i.EntityID === e.ID)?.ExternalID || null,
+      // The item each POS sells it as (any provider); the caller picks the link
+      catalogItems: items.filter((i) => i.EntityID === e.ID).map((i) => ({ provider: i.Provider, externalId: i.ExternalID })),
       ticketTypes: types.filter((t) => t.EventID === e.ID).map((t) => ({ name: t.Name, priceCents: t.PriceCents })),
       showings: showings.filter((s) => s.EventID === e.ID).map((s) => ({
         id: s.ID,

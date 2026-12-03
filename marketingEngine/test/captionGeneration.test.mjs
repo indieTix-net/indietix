@@ -18,6 +18,11 @@ test('getPurchaseUrl: builds a slugified product URL when ECOMMERCE_SITE_URL is 
   assert.equal(url, 'https://shop.example.com/product/digger-2026-/item-1');
 });
 
+test('getPurchaseUrl: a store address saved with /product on the end still gives one /product', () => {
+  const url = getPurchaseUrl({ ECOMMERCE_SITE_URL: 'https://shop.example.com/product' }, { id: 'item-1', item_data: { name: 'Digger (2026)' } });
+  assert.equal(url, 'https://shop.example.com/product/digger-2026-/item-1');
+});
+
 test('getPurchaseUrl: returns null when no ECOMMERCE_SITE_URL is configured', () => {
   assert.equal(getPurchaseUrl({}, { id: 'item-1', item_data: { name: 'Movie' } }), null);
 });
@@ -58,7 +63,7 @@ test('formatShowtime: omits the parenthetical entirely when there is no venue', 
 });
 
 const baseWindow = { showtimes: [{ date: new Date('2026-05-17T20:30:00.000Z'), venue: 'Main', descriptors: [] }] };
-const baseItem = { item_data: { name: 'Digger (2026)', variations: [{ item_variation_data: { price_money: { amount: 1200 } } }] } };
+const baseItem = { id: 'item-1', item_data: { name: 'Digger (2026)', variations: [{ item_variation_data: { price_money: { amount: 1200 } } }] } };
 const baseClientConfig = { WEB_HEADER_COMPANY: 'Liberty Hall' };
 
 test('buildTemplateCaption: a normal (not last-chance) post uses the templates and includes the price', () => {

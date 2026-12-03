@@ -127,16 +127,6 @@ function showingFileName(wallClock) {
   return `${p.year}-${pad(p.month)}-${pad(p.day)}-${pad(p.hour)}${pad(p.minute)}`;
 }
 
-// The Square Online page for an item: the same address Add Movie/Event put
-// in Google Calendar events and marketingEngine uses. Square can't link to
-// a page with a showtime already chosen, so every showing of a show shares
-// it. null without a store address or item.
-export function squareStoreItemUrl(storeUrl, name, itemId) {
-  const base = String(storeUrl || '').trim().replace(/\/+$/, '');
-  if (!/^https?:\/\//i.test(base) || !itemId) return null;
-  return `${base}/product/${String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-')}/${itemId}`;
-}
-
 // ---- money + address ----
 
 export function formatPrice(cents) {
