@@ -137,16 +137,52 @@ test('edit: changing a showtime with no tickets sold renames it in Square (at it
   assert.deepEqual([edited.label, edited.startsAt, edited.venue, edited.descriptors], [label, '2030-06-07 20:15:00', 'Little Theater', '21+']);
 });
 
-test('edit: refused once a ticket is sold (it shows the current time); refunded tickets don\'t count', async () => {
+test('edit: once a ticket is sold, a change needs ticketsSoldConfirmed; refunded tickets don\'t count', async () => {
   const [first] = await showings();
   await sellTicket('MOCK_MOD_0', 'refunded');
   const okEdit = await call('PUT', `/api/events/${eventId}/showings/${first.id}`, { label: 'Fri 06-07-2030 8:00 PM (Main Auditorium)' });
-  assert.equal(okEdit.status, 200, 'only a refunded ticket: still changeable');
+  assert.equal(okEdit.status, 200, 'only a refunded ticket: no confirmation needed');
   await sellTicket('MOCK_MOD_0');
   const { status, json } = await call('PUT', `/api/events/${eventId}/showings/${first.id}`, { label: 'Fri 06-07-2030 9:00 PM (Main Auditorium)' });
   assert.equal(status, 409);
+  assert.equal(json.code, 'tickets_sold');
+  assert.equal(json.sold, 1);
   assert.match(json.error, /1 ticket has been sold/);
-  assert.equal(square.objects.get('MOCK_MOD_0').modifier_data.name, 'Fri 06-07-2030 8:00 PM (Main Auditorium)');
+  assert.equal(square.objects.get('MOCK_MOD_0').modifier_data.name, 'Fri 06-07-2030 8:00 PM (Main Auditorium)', 'Square untouched');
+  const notTrue = await call('PUT', `/api/events/${eventId}/showings/${first.id}`, { label: 'Fri 06-07-2030 9:00 PM (Main Auditorium)', ticketsSoldConfirmed: 'yes' });
+  assert.equal(notTrue.status, 409, 'only a real true confirms');
+});
+
+test('edit: a confirmed change moves the sold tickets to the new time and lists the buyers to contact', async () => {
+  const [first] = await showings();
+  await sellTicket('MOCK_MOD_0');
+  await sellTicket('MOCK_MOD_0');
+  await sellTicket('MOCK_MOD_0', 'refunded');
+  await ctx.pgClient.query(`UPDATE "QRCodeProduct" SET "FirstName" = 'Ada', "LastName" = 'Lovelace', "EmailAddress" = 'ada@example.com', "PhoneNumber" = '+15555550100'`);
+  const label = 'Fri 06-07-2030 7:10 PM (Little Theater)';
+  const { status, json } = await call('PUT', `/api/events/${eventId}/showings/${first.id}`, { label, ticketsSoldConfirmed: true });
+  assert.equal(status, 200, JSON.stringify(json));
+  assert.equal(square.objects.get('MOCK_MOD_0').modifier_data.name, label);
+  assert.equal(json.oldLabel, FUTURE[0]);
+  assert.equal(json.ticketsMoved, 2, 'refunded ticket moves but isn\'t counted');
+  assert.deepEqual(json.contacts, [{ name: 'Ada Lovelace', email: 'ada@example.com', phone: '+15555550100', tickets: 2 }]);
+  const tickets = await ctx.pgClient.query(`SELECT to_char("ProductDate", 'YYYY-MM-DD HH24:MI') AS d, "ProductVenue", "ProductDetails", "ShowingID" FROM "QRCodeProduct"`);
+  assert.equal(tickets.rows.length, 3);
+  for (const t of tickets.rows) {
+    assert.deepEqual([t.d, t.ProductVenue, t.ProductDetails, t.ShowingID], ['2030-06-07 19:10', 'Little Theater', label, first.id]);
+  }
+  const edited = json.event.showings.find((s) => s.id === first.id);
+  assert.deepEqual([edited.label, edited.sold], [label, 2], 'still counted as sold for the moved showtime');
+});
+
+test('edit: a login limited to some events gets the ticket count but not the buyers', async () => {
+  const [first] = await showings();
+  await sellTicket('MOCK_MOD_0');
+  const { token } = await ctx.insertUser({ username: 'filtered', permissions: { view: true, edit: true, checkIn: true }, dataFilter: { datafilters: [{ field: 'eventName', value: 'Showtime' }] } });
+  const { status, json } = await call('PUT', `/api/events/${eventId}/showings/${first.id}`, { label: 'Fri 06-07-2030 7:20 PM (Main Auditorium)', ticketsSoldConfirmed: true }, token);
+  assert.equal(status, 200, JSON.stringify(json));
+  assert.equal(json.ticketsMoved, 1);
+  assert.deepEqual(json.contacts, []);
 });
 
 // ---- seats ----

@@ -18,7 +18,7 @@ Common problems at the box office and how to fix them.
 
 **Movie Info Lookup doesn't find anything.** It needs an OMDB API key in **Client Settings → API Configuration**. Try the title without "The", or add the year.
 
-**A showtime won't let me change its time.** A ticket has been sold for it, and that ticket shows the current time. Cancel the showtime and add a new one on the [Showtimes page](04-adding-movies-and-events.md#the-showtimes-page), then refund or transfer the affected tickets.
+**Changing a showtime asks me to confirm.** Tickets have been sold for it. Confirm, and the sold tickets move to the new time in IndieTix; then contact the buyers IndieTix lists, since the tickets they already have show the old time. If they can't make the new time, refund their tickets from the Tickets page ([Showtimes page](04-adding-movies-and-events.md#the-showtimes-page)).
 
 **A show I made in Square isn't on the Showtimes page.** Choose **Bring in existing Square items** there. If it still isn't listed, its Show Time list is probably shared with another item ([Bring in shows already in Square](04-adding-movies-and-events.md#bring-in-shows-already-in-square)).
 

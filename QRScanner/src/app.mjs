@@ -6274,7 +6274,7 @@ async function withShowtimePool(req, res, work) {
     if (req.method !== 'GET' && !(result && result.dryRun)) await refreshEventPages(req.user.dbName, { pool });
     res.json(result);
   } catch (error) {
-    if (error instanceof ShowtimeError) return res.status(error.status).json({ error: error.message });
+    if (error instanceof ShowtimeError) return res.status(error.status).json({ ...(error.extra || {}), error: error.message });
     console.error('Showtime management error:', error);
     res.status(500).json({ error: 'Could not update the showtime', details: error.message });
   } finally {
@@ -6311,7 +6311,9 @@ app.post('/api/events/:eventId/showings', requireAuth, requirePermission('edit')
 app.put('/api/events/:eventId/showings/:showingId', requireAuth, requirePermission('edit'), (req, res) =>
   withShowtimePool(req, res, async (pool, config) => {
     const { eventId, showingId } = showtimeIds(req);
-    const edited = await editShowing(pool, requireSquareToken(config), eventId, showingId, { label: req.body?.label });
+    const edited = await editShowing(pool, requireSquareToken(config), eventId, showingId, { label: req.body?.label, ticketsSoldConfirmed: req.body?.ticketsSoldConfirmed === true });
+    // Logins limited to some events see how many buyers, not who they are.
+    if (hasDataFilter(req)) edited.contacts = [];
     return { success: true, ...edited, event: await getEventWithShowings(pool, eventId) };
   }));
 
