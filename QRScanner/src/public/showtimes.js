@@ -8,6 +8,7 @@
     let rooms = [];
     let currentEvent = null;
     let editingShowingId = null;
+    let editingShowing = null; // the row being changed (for its sold count and old label)
 
     const $ = (id) => document.getElementById(id);
 
@@ -22,6 +23,8 @@
         if (!response.ok) {
             const error = new Error(data.error || `Request failed (${response.status})`);
             error.details = data.details;
+            error.code = data.code;
+            error.sold = data.sold;
             throw error;
         }
         return data;
@@ -297,6 +300,7 @@
 
     function startEditing(s) {
         editingShowingId = s.id;
+        editingShowing = s;
         const { date, time } = splitStartsAt(s.startsAt);
         $('showtime-date').value = date;
         $('showtime-time').value = time;
@@ -316,6 +320,7 @@
 
     function stopEditing() {
         editingShowingId = null;
+        editingShowing = null;
         $('showtime-form').reset();
         $('showtime-held').value = '0';
         $('seats-row').style.display = '';
@@ -336,7 +341,8 @@
         try {
             let data;
             if (editingShowingId) {
-                data = await api('PUT', `/api/events/${currentEvent.id}/showings/${editingShowingId}`, { label });
+                data = await changeShowtime(editingShowing, label);
+                if (!data) return; // staff said no
             } else {
                 data = await api('POST', `/api/events/${currentEvent.id}/showings`, { label, capacity: form.capacity === null ? '' : String(form.capacity), heldSeats: String(form.heldSeats) });
             }
@@ -345,6 +351,7 @@
             if (data.unarchived) {
                 await UIDialogs.showMessage({ type: 'success', title: 'Back on sale', message: `${data.event.title} was archived in Square; it's back on sale with the new showtime.` });
             }
+            if (data.ticketsMoved > 0) await showBuyersToContact(data, label);
             loadEvents(currentEvent.id);
         } catch (error) {
             await UIDialogs.showMessage({ type: 'error', title: editingShowingId ? 'Showtime not changed' : 'Showtime not added', message: error.message, details: error.details });
@@ -352,6 +359,54 @@
             button.disabled = false;
         }
     }
+
+    // ---- RESCHEDULE WITH TICKETS SOLD ----
+    // A showtime with sales can move (say ten minutes later) once staff
+    // confirm they'll tell the buyers: tickets already sent show the old time.
+    function confirmMoveWithSales(s, newLabel, sold) {
+        const one = sold === 1;
+        return UIDialogs.showConfirm({
+            title: 'Change a showtime with tickets sold?',
+            message: `${sold} ticket${one ? ' has' : 's have'} been sold for ${s.label}.\n\n` +
+                `Moving it to ${newLabel} moves ${one ? 'that ticket' : 'those tickets'} to the new time in IndieTix (check-in, today's dashboard and reports). ` +
+                `The ticket${one ? '' : 's'} already emailed or texted still show${one ? 's' : ''} the old time, so you need to contact the buyer${one ? '' : 's'} about the change. ` +
+                `You'll see who to contact next.`,
+            confirmText: 'Yes, change it'
+        });
+    }
+
+    async function changeShowtime(s, label) {
+        const path = `/api/events/${currentEvent.id}/showings/${s.id}`;
+        if (s.sold > 0 && label !== s.label) {
+            if (!(await confirmMoveWithSales(s, label, s.sold))) return null;
+            return api('PUT', path, { label, ticketsSoldConfirmed: true });
+        }
+        try {
+            return await api('PUT', path, { label });
+        } catch (error) {
+            // A ticket sold since the page loaded.
+            if (error.code !== 'tickets_sold') throw error;
+            if (!(await confirmMoveWithSales(s, label, error.sold))) return null;
+            return api('PUT', path, { label, ticketsSoldConfirmed: true });
+        }
+    }
+
+    function showBuyersToContact(data, label) {
+        const n = data.ticketsMoved;
+        const lines = (data.contacts || []).map((c) =>
+            [c.name || 'No name', c.email, c.phone, `${c.tickets} ticket${c.tickets === 1 ? '' : 's'}`].filter(Boolean).join(' · '));
+        const who = lines.length
+            ? `Contact ${lines.length === 1 ? 'this buyer' : `these ${lines.length} buyers`}:\n\n${lines.join('\n')}`
+            : 'Find the buyers on the Tickets page to contact them.';
+        return UIDialogs.showMessage({
+            type: 'warning',
+            title: 'Showtime changed: tell the buyers',
+            message: `${n} ticket${n === 1 ? '' : 's'} moved from ${data.oldLabel} to ${label}.\n\n${who}`,
+            details: (data.contacts || []).some((c) => /walk-up/i.test(c.name))
+                ? 'Walk-up sales carry the venue\'s own email and phone, so those buyers can\'t be reached this way.' : undefined
+        });
+    }
+    // ---- END RESCHEDULE WITH TICKETS SOLD ----
 
     async function cancelShowtime(s) {
         const soldNote = s.sold > 0

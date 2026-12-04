@@ -214,7 +214,8 @@ export function validateRoomCapacity(value) {
 // events step 2; older Square items after the step 4 import).
 
 export class ShowtimeError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  // extra: more fields for the JSON error reply (e.g. code, sold).
+  constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; }
 }
 
 // 'deleted' (an order deleted on the Orders page) frees its seat too.
@@ -432,21 +433,48 @@ export async function addShowing(pool, accessToken, eventId, { label, capacity, 
   }
 }
 
-/** Change a showtime's date/time/room/extras. Only before any ticket is sold. */
-export async function editShowing(pool, accessToken, eventId, showingId, { label }) {
+/**
+ * Change a showtime's date/time/room/extras. Once tickets are sold the
+ * caller must pass ticketsSoldConfirmed (staff said yes to "these buyers
+ * need to be told"); otherwise 409 with code 'tickets_sold' and the count.
+ * The sold tickets move with it (ProductDate, ProductVenue, ProductDetails),
+ * so check-in, the dashboard and reports use the new time. Tickets already
+ * emailed or texted still show the old time. Returns the buyers to contact.
+ */
+export async function editShowing(pool, accessToken, eventId, showingId, { label, ticketsSoldConfirmed = false }) {
   return inEventTransaction(pool, eventId, async (client, event) => {
     const showing = await loadShowing(client, eventId, showingId);
     if (!['on_sale', 'sold_out'].includes(showing.Status)) throw new ShowtimeError(409, 'Only a showtime that\'s still on sale can be changed');
     if (showing.IsPast) throw new ShowtimeError(409, 'That showtime has already happened');
     const sold = await soldFor(client, eventId, showingId);
-    if (sold > 0) throw new ShowtimeError(409, `${sold} ticket${sold === 1 ? ' has' : 's have'} been sold for this showtime, and ${sold === 1 ? 'it shows' : 'they show'} the current time. Cancel it and add a new one instead.`);
     const parsed = await checkNewLabel(client, eventId, label, showingId);
-    if (parsed.label === showing.Label) return { changed: false };
+    if (parsed.label === showing.Label) return { changed: false, ticketsMoved: 0, contacts: [] };
+    if (sold > 0 && ticketsSoldConfirmed !== true) {
+      throw new ShowtimeError(409,
+        `${sold} ticket${sold === 1 ? ' has' : 's have'} been sold for this showtime. Confirm the change, and contact the buyer${sold === 1 ? '' : 's'}: the ticket${sold === 1 ? '' : 's'} they already have show${sold === 1 ? 's' : ''} the old time.`,
+        { code: 'tickets_sold', sold });
+    }
     const modifierId = await activeModifierId(client, showingId);
     if (!modifierId) throw new ShowtimeError(409, 'This showtime is no longer in Square');
     await client.query(
       `UPDATE "Showing" SET "StartsAt" = $2, "Venue" = $3, "Descriptors" = $4, "Label" = $5 WHERE "ID" = $1`,
       [showingId, parsed.startsAt, parsed.venue, parsed.descriptors.join(', '), parsed.label]);
+    // ---- MOVE SOLD TICKETS ----
+    // Every ticket for this showing (by ShowingID, or by any modifier it has
+    // had in Square), whatever its status, so history agrees with the showing.
+    const moved = await client.query(
+      `UPDATE "QRCodeProduct" q
+          SET "ProductDate" = $2, "ProductVenue" = $3,
+              "ProductDetails" = REPLACE(q."ProductDetails", $4, $5),
+              "ShowingID" = $1, "LastEditedDate" = CURRENT_TIMESTAMP
+        WHERE q."ShowingID" = $1
+           OR EXISTS (SELECT 1 FROM "ExternalCatalogLink" l
+                       WHERE l."EntityType" = 'showing' AND l."EntityID" = $1 AND l."ExternalType" = 'MODIFIER'
+                         AND q."ProductMetadata" @> jsonb_build_object('modifiers', jsonb_build_array(jsonb_build_object('catalog_object_id', l."ExternalID"))))
+        RETURNING q."ID", q."Status", q."FirstName", q."LastName", q."EmailAddress", q."PhoneNumber"`,
+      [showingId, parsed.startsAt, parsed.venue, showing.Label, parsed.label]);
+    const contacts = buyersToContact(moved.rows);
+    // ---- END MOVE SOLD TICKETS ----
     let current;
     try {
       current = await squareApi.retrieveCatalogObject(accessToken, modifierId);
@@ -461,8 +489,22 @@ export async function editShowing(pool, accessToken, eventId, showingId, { label
       object: { ...current.object, modifier_data: modifierData }
     });
     await client.query(`UPDATE "Event" SET "UpdatedAt" = CURRENT_TIMESTAMP WHERE "ID" = $1`, [eventId]);
-    return { changed: true };
+    return { changed: true, oldLabel: showing.Label, ticketsMoved: contacts.reduce((n, c) => n + c.tickets, 0), contacts };
   });
+}
+
+// One entry per buyer of the still-valid tickets, so staff can tell them.
+function buyersToContact(rows) {
+  const byBuyer = new Map();
+  for (const r of rows) {
+    if (NOT_SOLD.includes(r.Status || 'valid')) continue;
+    const name = [r.FirstName, r.LastName].filter(Boolean).join(' ').trim();
+    const key = `${(r.EmailAddress || '').toLowerCase()}|${r.PhoneNumber || ''}|${name.toLowerCase()}`;
+    const entry = byBuyer.get(key) || { name, email: r.EmailAddress || '', phone: r.PhoneNumber || '', tickets: 0 };
+    entry.tickets += 1;
+    byBuyer.set(key, entry);
+  }
+  return [...byBuyer.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /** Change capacity / held seats. Allowed after sales, never below what's sold. IndieTix only. */
