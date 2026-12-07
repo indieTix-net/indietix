@@ -131,8 +131,17 @@ export function validatePlan(body = {}) {
     dailyCap: intOrNull(body.dailyCap, 'Daily limit'),
     guestsAllowed: body.guestsAllowed === true,
     termMonths: intOrNull(body.termMonths, 'Term (months)'),
-    active: body.active !== false
+    active: body.active !== false,
+    squarePlanId: squarePlanIdOrNull(body.squarePlanId)
   };
+}
+
+// The Square subscription plan (catalog SUBSCRIPTION_PLAN id) that bills
+// this IndieTix plan; every billing option (variation) under it counts.
+function squarePlanIdOrNull(value) {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(value)) throw new MembershipError(400, 'That Square subscription plan id doesn\'t look right');
+  return value;
 }
 
 const planOut = (p) => ({
@@ -152,9 +161,9 @@ export async function listPlans(pool) {
 export async function createPlan(pool, body) {
   const v = validatePlan(body);
   const r = await pool.query(
-    `INSERT INTO "MembershipPlan" ("Name", "Description", "Covers", "AllowanceCount", "AllowancePeriod", "DailyCap", "GuestsAllowed", "TermMonths", "Active")
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
-    [v.name, v.description, v.covers, v.count, v.period, v.dailyCap, v.guestsAllowed, v.termMonths, v.active]);
+    `INSERT INTO "MembershipPlan" ("Name", "Description", "Covers", "AllowanceCount", "AllowancePeriod", "DailyCap", "GuestsAllowed", "TermMonths", "Active", "SquarePlanID")
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+    [v.name, v.description, v.covers, v.count, v.period, v.dailyCap, v.guestsAllowed, v.termMonths, v.active, v.squarePlanId]);
   return planOut(r.rows[0]);
 }
 
@@ -164,9 +173,9 @@ export async function updatePlan(pool, planId, body) {
   const v = validatePlan(body);
   const r = await pool.query(
     `UPDATE "MembershipPlan" SET "Name" = $2, "Description" = $3, "Covers" = $4, "AllowanceCount" = $5, "AllowancePeriod" = $6,
-            "DailyCap" = $7, "GuestsAllowed" = $8, "TermMonths" = $9, "Active" = $10, "UpdatedAt" = CURRENT_TIMESTAMP
+            "DailyCap" = $7, "GuestsAllowed" = $8, "TermMonths" = $9, "Active" = $10, "SquarePlanID" = $11, "UpdatedAt" = CURRENT_TIMESTAMP
       WHERE "ID" = $1 RETURNING *`,
-    [planId, v.name, v.description, v.covers, v.count, v.period, v.dailyCap, v.guestsAllowed, v.termMonths, v.active]);
+    [planId, v.name, v.description, v.covers, v.count, v.period, v.dailyCap, v.guestsAllowed, v.termMonths, v.active, v.squarePlanId]);
   if (r.rows.length === 0) throw new MembershipError(404, 'Plan not found');
   return planOut(r.rows[0]);
 }
@@ -221,7 +230,7 @@ function validatePassFields(body, deps, { partial = false } = {}) {
   return out;
 }
 
-async function customerIdForPhone(pool, phone) {
+export async function customerIdForPhone(pool, phone) {
   if (!phone) return null;
   const r = await pool.query(`SELECT "ID" FROM "Customer" WHERE "PhoneNumber" = $1 LIMIT 1`, [phone]).catch(() => ({ rows: [] }));
   return r.rows[0]?.ID ?? null;
@@ -244,6 +253,14 @@ export async function createPass(pool, body, deps) {
 
 export async function updatePass(pool, passId, body, deps) {
   const v = validatePassFields(body, deps, { partial: true });
+  // A pass billed through Square follows Square: its status and dates come
+  // from the subscription sync, so only who it belongs to and notes change here.
+  const source = await pool.query(`SELECT "Source", "Status" AS "status", "StartsOn"::text AS "startsOn", "PaidThrough"::text AS "paidThrough" FROM "MemberPass" WHERE "ID" = $1`, [passId]);
+  if (source.rows[0]?.Source === 'square') {
+    for (const key of ['status', 'startsOn', 'paidThrough']) {
+      if (v[key] !== undefined && v[key] !== source.rows[0][key]) throw new MembershipError(409, 'This membership is billed through Square: pause, cancel or change it in Square, and IndieTix follows within 15 minutes');
+    }
+  }
   if (body.planId !== undefined) {
     const planId = intOrNull(body.planId, 'Plan');
     const plan = await pool.query(`SELECT "ID" FROM "MembershipPlan" WHERE "ID" = $1`, [planId]);

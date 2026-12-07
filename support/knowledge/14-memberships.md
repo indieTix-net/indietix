@@ -57,6 +57,23 @@ On the **Showtimes** page, open the movie or event:
 
 Member admissions appear in the nightly distributor files and the **Box Office Reports** page as their own ticket type, **Member** (and **Member guest**), at the report value. Sales totals in IndieTix still count them at $0. See [Reports and insights](07-reports-and-insights.md).
 
-## Paying for memberships
+## Billing memberships through Square
 
-Members are added by hand for now: take payment however you like, then add the member with the date they've paid through, and move that date forward when they renew. Automatic billing through Square is planned.
+Square can bill members every month (or every 3 months, or yearly) and IndieTix keeps their pass in step. Square does the billing; IndieTix counts the admissions.
+
+1. In Square, create a **subscription plan** (Items → Subscription plans → **Create plan**), add its billing options, and **Assign items**: a membership item made for it (not a movie or event item). Square sells subscriptions online, on your Square Online store or through a payment link, not at the register.
+2. On **Memberships**, edit the IndieTix plan and choose that Square plan under **Billed by Square subscription plan**. Every billing option of that Square plan counts.
+3. When someone buys it, IndieTix makes their pass within 15 minutes (or choose **Sync now from Square**), with their name, email and phone from Square. Send them their pass QR from their member record.
+
+After that, Square is in charge of the membership's dates and status:
+
+- **Each paid renewal** moves the pass's paid-through date forward.
+- **A declined card:** Square emails the member an invoice to pay. The pass shows **Payment overdue** and keeps working for the grace days after its paid-through date, then stops until the invoice is paid.
+- **Cancelled** in Square: the pass works to the end of what was paid. **Paused**: it stops until resumed.
+- To change a Square-billed membership's status or dates, do it in Square; IndieTix follows. You can still change the member's name, email, phone and notes on Memberships.
+
+Venues using **Connect Square** need to connect again once (Client Settings → Connect Square) so IndieTix can read subscriptions.
+
+## Members added by hand
+
+For memberships paid some other way (cash, a gift, a comp), add the member on **Memberships** with the date they've paid through, and move that date forward when they renew.

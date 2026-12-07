@@ -188,6 +188,13 @@ function defaultSquareHandlers() {
       json: async () => ({ image: { id: 'MOCK_IMAGE_ID' } }),
       text: async () => JSON.stringify({ image: { id: 'MOCK_IMAGE_ID' } })
     }),
+    // Memberships billed by Square (MEMBERSHIP SQUARE SYNC): subscription
+    // plans (catalog list), subscriptions, invoices, customers. Empty unless
+    // a test says otherwise.
+    listSubscriptionPlans: async () => ({ ok: true, status: 200, json: async () => ({ objects: [] }) }),
+    searchSubscriptions: async () => ({ ok: true, status: 200, json: async () => ({ subscriptions: [] }) }),
+    getInvoice: async () => ({ ok: false, status: 404, json: async () => ({ errors: [{ code: 'NOT_FOUND' }] }) }),
+    getCustomer: async () => ({ ok: false, status: 404, json: async () => ({ errors: [{ code: 'NOT_FOUND' }] }) }),
     // POST /v2/catalog/batch-retrieve -- the Posts page's show names.
     batchRetrieveCatalog: async () => ({
       ok: true,
@@ -224,7 +231,15 @@ function patchFetch() {
       if (types === 'CATEGORY') return squareHandlers.listCatalogCategories();
       if (types === 'CUSTOM_ATTRIBUTE_DEFINITION') return squareHandlers.listCatalogCustomAttributes();
       if (types === 'ITEM') return squareHandlers.listCatalogItems(new URL(urlStr).searchParams.get('cursor'));
+      if (types === 'SUBSCRIPTION_PLAN,SUBSCRIPTION_PLAN_VARIATION') return squareHandlers.listSubscriptionPlans();
       return { ok: true, status: 200, json: async () => ({ objects: [] }) };
+    }
+    if (urlStr === 'https://connect.squareup.com/v2/subscriptions/search' && opts.method === 'POST') {
+      return squareHandlers.searchSubscriptions(JSON.parse(opts.body));
+    }
+    if (urlStr.startsWith('https://connect.squareup.com/v2/invoices/')) return squareHandlers.getInvoice(decodeURIComponent(urlStr.split('/').pop()));
+    if (urlStr.startsWith('https://connect.squareup.com/v2/customers/') && (!opts.method || opts.method === 'GET')) {
+      return squareHandlers.getCustomer(decodeURIComponent(urlStr.split('/').pop()));
     }
     if (urlStr === 'https://connect.squareup.com/v2/catalog/object' && opts.method === 'POST') {
       return squareHandlers.createCatalogObject(JSON.parse(opts.body));

@@ -65,6 +65,14 @@ Resources:
           Properties:
             ScheduleExpression: cron(30 9 * * ? *)  # 09:30 UTC, 3:30-4:30 AM Chicago
             Input: '{"indietixTask": "rebuild-event-pages"}'
+        # Memberships billed by Square: read each venue's subscriptions
+        # (QRScanner MEMBERSHIP SQUARE SYNC). Venues without memberships
+        # on, or no linked plan, are skipped.
+        MembershipSync:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(15 minutes)
+            Input: '{"indietixTask": "sync-memberships"}'
       FunctionUrlConfig:
         AuthType: NONE
         Cors:
@@ -79,6 +87,12 @@ Resources:
                 - secretsmanager:GetSecretValue
               Resource:
                 - !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:indieTix/rds/clients/*"
+            # Venue discovery for the membership sync (names only; can't be
+            # limited by resource).
+            - Effect: Allow
+              Action:
+                - secretsmanager:ListSecrets
+              Resource: "*"
             # Connect Square (OAuth): read this environment's Square app
             # secret; create/update each venue's refresh-token secret.
             - Effect: Allow
