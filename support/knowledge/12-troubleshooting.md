@@ -16,6 +16,10 @@ Common problems at the box office and how to fix them.
 
 **A staff member can't see a page.** Their account doesn't have that permission ([Staff and permissions](09-staff-and-permissions.md)). After changing it, they need to log out and in again.
 
+**Add Event said "Calendar events created" but I can't see them.** They went to the calendar whose ID is in **Client Settings → API Configuration** (Event Calendar ID for events, Cinema Calendar ID for movies), on the showtime's date. Check that calendar is the one you're looking at, or put the right calendar's ID there ([Google Calendar](10-settings-and-your-web-address.md#google-calendar)).
+
+**Add Movie or Add Event says calendar events could not be created.** The calendar isn't shared with IndieTix's Google service account, or the ID is wrong. Share it with **Make changes to events** and check the ID ([Google Calendar](10-settings-and-your-web-address.md#google-calendar)).
+
 **Movie Info Lookup doesn't find anything.** It needs an OMDB API key in **Client Settings → API Configuration**. Try the title without "The", or add the year.
 
 **Changing a showtime asks me to confirm.** Tickets have been sold for it. Confirm, and the sold tickets move to the new time in IndieTix; then contact the buyers IndieTix lists, since the tickets they already have show the old time. If they can't make the new time, refund their tickets from the Tickets page ([Showtimes page](04-adding-movies-and-events.md#the-showtimes-page)).

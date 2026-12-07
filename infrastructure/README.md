@@ -297,8 +297,8 @@ Optional — pushes a calendar event for every showtime when you add a movie or 
 
 1. Create a Google Cloud project, enable the **Calendar API** and **Drive API** (Drive is used for the poster image).
 2. Create a **service account**, generate a JSON key — treat it like a password, never commit it.
-3. Create two Google Calendars (or reuse one) — movies and general events — and share each with the service account's email, with **"Make changes to events"** permission.
-4. In Client Settings, paste the full JSON key into **Google Service Account Key**, and enter each calendar's ID into **Cinema Calendar ID** / **Event Calendar ID**.
+3. Create two Google Calendars (or reuse one) — movies and general events — and share each with the service account's email (the key's `client_email`, ending in `iam.gserviceaccount.com`), with **"Make changes to events"** permission: in Google Calendar on a computer, **My calendars** → the calendar's **⋮** → **Settings and sharing** → **Share with specific people or groups** → **+ Add people and groups** → paste the address → **Make changes to events** → **Send**. A calendar that isn't shared fails with a 403/404 in QRScanner's log (`[Calendar]` lines) and Add Movie/Event says the events could not be created.
+4. In Client Settings, paste the full JSON key into **Google Service Account Key**, and enter each calendar's ID (same settings page, **Integrate calendar → Calendar ID**) into **Cinema Calendar ID** / **Event Calendar ID**. Events go only to those IDs: if they "don't show up", check you're looking at the calendar with that ID, on the showtime's date.
 5. Check **"Create calendar events"** when adding a movie/event to push showtimes automatically.
 
 ### Connecting Social Media (Facebook, Instagram, TikTok)

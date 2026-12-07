@@ -24,6 +24,18 @@
 | Skeleton Keys | Reusable QR codes for comps, re-entry and staff |
 | API Keys | Keys for partners and kiosks using IndieTix's public API |
 
+## Google Calendar
+
+IndieTix can add every showtime to a Google Calendar when you add a movie or event (the **Create event(s) in Google Calendar** box on Add Movie / Add Event). Movies and events can each have their own calendar. IndieTix adds events through a Google **service account**: a robot Google account with an address ending in `iam.gserviceaccount.com`. Each calendar has to be shared with it.
+
+1. In **Client Settings → API Configuration**, the **Google Service Account Key** must be filled in. The service account's address is the `client_email` line in that key. (Setting up the key the first time: a person from IndieTix helps with that.)
+2. Open Google Calendar on a computer. Under **My calendars** on the left, point at the calendar, choose the **⋮** menu, then **Settings and sharing**.
+3. Under **Share with specific people or groups**, choose **+ Add people and groups**, paste the service account's address, set the permission to **Make changes to events**, and choose **Send**. No email reaches anyone; it only grants access.
+4. On the same page, under **Integrate calendar**, copy the **Calendar ID** (it ends in `@group.calendar.google.com`, or is your email address for your main calendar).
+5. Paste it into **Cinema Calendar ID** (movies) or **Event Calendar ID** (events) in **Client Settings → API Configuration**, and save.
+
+After Add Movie or Add Event, the message says **Calendar events created** when it worked. If you can't find them, check you're looking at the calendar whose ID is in Client Settings, on the showtime's date.
+
 ## Your logo
 
 Under **Theater Settings**, choose **Upload Logo** to use your own on the staff pages and tickets, or **Use Default Logo** for the IndieTix logo.
