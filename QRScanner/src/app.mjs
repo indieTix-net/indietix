@@ -7,7 +7,7 @@ import pkg from 'pg';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import AWS from 'aws-sdk';
-import { SecretsManagerClient, GetSecretValueCommand, PutSecretValueCommand, CreateSecretCommand } from '@aws-sdk/client-secrets-manager';
+import { SecretsManagerClient, GetSecretValueCommand, PutSecretValueCommand, CreateSecretCommand, ListSecretsCommand } from '@aws-sdk/client-secrets-manager';
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import { CloudWatchClient, DescribeAlarmsCommand } from '@aws-sdk/client-cloudwatch';
 import mailcomposer from 'mailcomposer';
@@ -28,6 +28,7 @@ import { LEGAL_PAGES, renderLegalPage } from './utils/legal.mjs';
 import { buildEventPages, EVENT_PAGES_FOLDER } from './utils/event-pages.mjs';
 import { boxOfficeFileNames, buildRtsCsv, buildEborXml } from './utils/box-office-files.mjs';
 import { buildZip } from './utils/zip.mjs';
+import { listSquareSubscriptionPlans, syncSquareMemberships } from './utils/membership-sync.mjs';
 import { MembershipError, PASS_STATUSES, parseGraceDays, parseReportValue, listPlans, createPlan, updatePlan, listPasses, createPass, getPass, updatePass, findPassByCode, memberAtDoor, admitMember, voidPassUse } from './utils/memberships.mjs';
 import { parseShowtimeLabel, createDraftEvent, publishEventLinks, discardDraftEvent, validateRoomCapacity, ShowtimeError, listEvents, getEventWithShowings, addShowing, editShowing, setShowingSeats, cancelShowing, importFromSquare, getEventDetails, editEventDetails, deleteEvent, showingsForTickets, syncShowingSales, readShowtimeSeats, loadPublicEvents, setPublicListing } from './utils/native-events.mjs';
 import { normalizeSubject, findSubjectRecords, previewRecords, exportRecords, redactRecords, subjectFingerprint, summarizeRecords } from './utils/privacy-requests.mjs';
@@ -2227,6 +2228,86 @@ app.put('/api/events/:eventId/member-settings', requireAuth, requirePermission('
     if (r.rows.length === 0) throw new ShowtimeError(404, 'Event not found');
     return { success: true, passesAllowed, memberReportValue: value };
   }));
+// ---- MEMBERSHIP SQUARE SYNC (routes and the 15-minute task) ----
+// See utils/membership-sync.mjs. A venue syncs when memberships are on, it
+// has a Square token, and a plan is linked to a Square subscription plan.
+const squareSyncDeps = (config) => ({
+  token: config.SQUARE_ACCESS_TOKEN, squareFetch: squareApi.squareFetch,
+  normalizePhone: (raw) => { try { return normalizeToE164(raw) || null; } catch { return null; } }
+});
+function squareSyncProblem(config) {
+  if (!membershipsOn(config)) return 'Memberships are turned off';
+  if (!config.SQUARE_ACCESS_TOKEN) return 'Square isn\'t connected';
+  return null;
+}
+
+// The venue's Square subscription plans, to link one to an IndieTix plan.
+app.get('/api/memberships/square-plans', requireAuth, MEMBER_PERMS, (req, res) =>
+  withMembershipPool(req, res, async (pool, config) => {
+    if (!config.SQUARE_ACCESS_TOKEN) return { plans: [], problem: 'Square isn\'t connected' };
+    try {
+      return { plans: await listSquareSubscriptionPlans(config.SQUARE_ACCESS_TOKEN, squareApi.squareFetch) };
+    } catch (error) {
+      console.error('Square subscription plans:', error.message);
+      return { plans: [], problem: error.status === 401 || error.status === 403 ? 'Square refused: the connection needs permission to read subscriptions' : 'Could not read subscription plans from Square' };
+    }
+  }));
+
+// "Sync now" on the Memberships page.
+app.post('/api/memberships/sync', requireAuth, MEMBER_PERMS, (req, res) =>
+  withMembershipPool(req, res, async (pool, config) => {
+    const problem = squareSyncProblem(config);
+    if (problem) throw new MembershipError(409, problem);
+    try {
+      return await syncSquareMemberships(pool, squareSyncDeps(config));
+    } catch (error) {
+      console.error('Membership sync:', error.message);
+      throw new MembershipError(502, 'Could not read subscriptions from Square. Try again in a minute.');
+    }
+  }));
+
+// Every venue database: the credentials secrets under indieTix/rds/clients/
+// (the same discovery as the inbound-SMS function). "indietix" is the
+// jobs' admin login, not a venue.
+async function listVenueClientIds() {
+  const ids = [];
+  let NextToken;
+  do {
+    const page = await secretsClient.send(new ListSecretsCommand({ Filters: [{ Key: 'name', Values: ['indieTix/rds/clients/'] }], NextToken }));
+    for (const secret of page.SecretList || []) {
+      const m = /^indieTix\/rds\/clients\/([A-Za-z0-9]+)\/credentials$/.exec(secret.Name || '');
+      if (m && m[1] !== 'indietix') ids.push(m[1]);
+    }
+    NextToken = page.NextToken;
+  } while (NextToken);
+  return ids;
+}
+
+// The scheduled {"indietixTask": "sync-memberships"} (every 15 minutes).
+// One venue's failure never stops the others.
+export async function syncAllMemberships() {
+  const results = {};
+  for (const clientId of await listVenueClientIds()) {
+    let pool;
+    try {
+      pool = await createClientDbConnection(clientId);
+      const config = await venueConfig(pool);
+      const problem = squareSyncProblem(config);
+      if (problem) continue;
+      results[clientId] = await syncSquareMemberships(pool, squareSyncDeps(config));
+    } catch (error) {
+      if (error.code === '42P01' || error.code === '42703') continue; // no membership tables yet
+      console.error(`Membership sync failed for ${clientId}:`, error.message);
+      results[clientId] = { error: error.message };
+    } finally {
+      if (pool) await pool.end().catch(() => {});
+    }
+  }
+  const changed = Object.entries(results).filter(([, r]) => r.created || r.updated || r.error);
+  if (changed.length) console.log(`Membership sync: ${JSON.stringify(Object.fromEntries(changed))}`);
+  return { venues: Object.keys(results).length, results };
+}
+// ---- END MEMBERSHIP SQUARE SYNC ----
 // ---- END MEMBERSHIPS ----
 
 app.post('/api/checkin', requireAuth, requirePermission(...PERMS_DOOR), async (req, res) => {
@@ -3434,7 +3515,10 @@ const SQUARE_OAUTH_SCOPES = [
   'INVENTORY_READ', 'INVENTORY_WRITE',
   'ORDERS_READ',
   'PAYMENTS_READ', 'PAYMENTS_WRITE',
-  'CUSTOMERS_READ'
+  'CUSTOMERS_READ',
+  // Memberships billed by Square (MEMBERSHIP SQUARE SYNC): read-only.
+  // Venues connected before 2026-12 re-approve to add these.
+  'SUBSCRIPTIONS_READ', 'INVOICES_READ'
 ];
 
 function squareOAuthSettings() {
