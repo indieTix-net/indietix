@@ -61,7 +61,7 @@ Member admissions appear in the nightly distributor files and the **Box Office R
 
 Square can bill members every month (or every 3 months, or yearly) and IndieTix keeps their pass in step. Square does the billing; IndieTix counts the admissions.
 
-1. In Square, create a **subscription plan** (Items → Subscription plans → **Create plan**), add its billing options, and **Assign items**: a membership item made for it (not a movie or event item). Square sells subscriptions online, on your Square Online store or through a payment link, not at the register.
+1. In Square, create a **subscription plan** (Items → Subscription plans → **Create plan**), add its billing options, and **Assign items**: a membership item made for it (not a movie or event item, and not an item you sell any other way). Make it a **digital** item so no shipping is asked for, and sell it as a subscription only: otherwise Square Online can also offer it as a one-time purchase, which bills once and makes no membership. Square sells subscriptions online, on your Square Online store or through a payment link, not at the register.
 2. On **Memberships**, edit the IndieTix plan and choose that Square plan under **Billed by Square subscription plan**. Every billing option of that Square plan counts.
 3. When someone buys it, IndieTix makes their pass within 15 minutes (or choose **Sync now from Square**), with their name, email and phone from Square. Send them their pass QR from their member record.
 
@@ -69,7 +69,7 @@ After that, Square is in charge of the membership's dates and status:
 
 - **Each paid renewal** moves the pass's paid-through date forward.
 - **A declined card:** Square emails the member an invoice to pay. The pass shows **Payment overdue** and keeps working for the grace days after its paid-through date, then stops until the invoice is paid.
-- **Cancelled** in Square: the pass works to the end of what was paid. **Paused**: it stops until resumed.
+- **Cancelled** in Square: the pass shows **Cancelled** right away and works to the end of what was paid. (Square itself keeps the subscription active until then.) Undo the cancel in Square and the pass goes back to Active. **Paused**: it stops until resumed.
 - To change a Square-billed membership's status or dates, do it in Square; IndieTix follows. You can still change the member's name, email, phone and notes on Memberships.
 
 Venues using **Connect Square** need to connect again once (Client Settings → Connect Square) so IndieTix can read subscriptions.

@@ -10,7 +10,8 @@
 //
 // Square -> pass:
 //   status   ACTIVE -> active, or past_due while its newest invoice is
-//            unpaid; PAUSED -> paused; CANCELED and COMPLETED -> cancelled
+//            unpaid, or cancelled once it has a canceled_date (Square
+//            cancels at the end of the paid period); PAUSED -> paused; CANCELED and COMPLETED -> cancelled
 //            (works to the paid-through date); DEACTIVATED -> ended;
 //            PENDING -> active with StartsOn in the future.
 //   dates    StartsOn = start_date. PaidThrough = the day before
@@ -97,8 +98,11 @@ export function passFromSubscription(sub, invoiceStatus, current) {
   let paidThrough = current?.PaidThrough || beforeStart;
   if (charged && !unpaid && charged > paidThrough) paidThrough = charged;
   if (paidThrough < beforeStart) paidThrough = beforeStart;
+  // Cancelling in Square keeps the subscription ACTIVE until the end of the
+  // paid period, with canceled_date set (and a CANCEL action); the pass shows
+  // cancelled from then on (it works to its paid-through date either way).
   const status = {
-    ACTIVE: unpaid ? 'past_due' : 'active', PENDING: 'active', PAUSED: 'paused',
+    ACTIVE: sub.canceled_date ? 'cancelled' : (unpaid ? 'past_due' : 'active'), PENDING: 'active', PAUSED: 'paused',
     CANCELED: 'cancelled', COMPLETED: 'cancelled', DEACTIVATED: 'ended'
   }[sub.status] || 'ended';
   return { status, startsOn, paidThrough };
