@@ -44,6 +44,11 @@ CREATE TABLE IF NOT EXISTS public."MemberPass" (
 );
 CREATE INDEX IF NOT EXISTS "MemberPass_PlanID_idx" ON public."MemberPass" ("PlanID");
 CREATE INDEX IF NOT EXISTS "MemberPass_CustomerID_idx" ON public."MemberPass" ("CustomerID");
+-- Pass delivery (email + text): when it last went out, how, and the
+-- sync's automatic attempts (it stops after 3; staff can always send).
+ALTER TABLE public."MemberPass" ADD COLUMN IF NOT EXISTS "PassSentAt" TIMESTAMP WITHOUT TIME ZONE;
+ALTER TABLE public."MemberPass" ADD COLUMN IF NOT EXISTS "PassSentVia" VARCHAR(20);
+ALTER TABLE public."MemberPass" ADD COLUMN IF NOT EXISTS "PassSendTries" INTEGER NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS public."PassUse" (
   "ID" SERIAL PRIMARY KEY,

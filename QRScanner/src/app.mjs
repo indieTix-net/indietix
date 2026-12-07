@@ -29,6 +29,7 @@ import { buildEventPages, EVENT_PAGES_FOLDER } from './utils/event-pages.mjs';
 import { boxOfficeFileNames, buildRtsCsv, buildEborXml } from './utils/box-office-files.mjs';
 import { buildZip } from './utils/zip.mjs';
 import { listSquareSubscriptionPlans, syncSquareMemberships } from './utils/membership-sync.mjs';
+import { sendMemberPass, sendPendingPasses } from './utils/member-pass-delivery.mjs';
 import { MembershipError, PASS_STATUSES, parseGraceDays, parseReportValue, listPlans, createPlan, updatePlan, listPasses, createPass, getPass, updatePass, findPassByCode, memberAtDoor, admitMember, voidPassUse } from './utils/memberships.mjs';
 import { parseShowtimeLabel, createDraftEvent, publishEventLinks, discardDraftEvent, validateRoomCapacity, ShowtimeError, listEvents, getEventWithShowings, addShowing, editShowing, setShowingSeats, cancelShowing, importFromSquare, getEventDetails, editEventDetails, deleteEvent, showingsForTickets, syncShowingSales, readShowtimeSeats, loadPublicEvents, setPublicListing } from './utils/native-events.mjs';
 import { normalizeSubject, findSubjectRecords, previewRecords, exportRecords, redactRecords, subjectFingerprint, summarizeRecords } from './utils/privacy-requests.mjs';
@@ -2211,6 +2212,59 @@ app.get('/api/memberships/passes/:id/qr', requireAuth, MEMBER_PERMS, (req, res) 
     const png = await generateQRCode(pass.qrCode);
     return { qrCode: pass.qrCode, dataUrl: `data:image/png;base64,${Buffer.from(png).toString('base64')}` };
   }));
+// ---- MEMBER PASS DELIVERY (utils/member-pass-delivery.mjs) ----
+// The pass PDF uses the venue's ticket templates; the text version is
+// stored where texted tickets are (tickets-out/QR-Ticket-<code>-sms.pdf) so
+// the same short signed link texted tickets get: signed by the ticket
+// signer user (TICKET_SIGNER_*), 7 days, like presignTicketPdf (which sits
+// inside the dashboard route's wrapper further down, out of reach here).
+async function presignPassTextPdf(bucket, key) {
+  const { getSignedUrl } = await import('@aws-sdk/s3-request-presigner');
+  const { S3Client, GetObjectCommand } = await import('@aws-sdk/client-s3');
+  const signer = new S3Client({
+    region: process.env.AWS_REGION,
+    credentials: { accessKeyId: process.env.TICKET_SIGNER_ACCESS_KEY, secretAccessKey: process.env.TICKET_SIGNER_SECRET_KEY }
+  });
+  return getSignedUrl(signer, new GetObjectCommand({ Bucket: bucket, Key: key }), { expiresIn: 604800 });
+}
+function passDeliveryDeps(config, clientId, pool) {
+  const cfg = { ...config, S3_BUCKET_PREFIX: config.S3_BUCKET_PREFIX || globalConfig.S3_BUCKET_PREFIX || 'indietix-' };
+  const bucket = cfg.S3_BUCKET_PREFIX + clientId.toLowerCase();
+  const renderPdf = async (qrCode, info, kind) => {
+    const text = kind === 'text';
+    const key = text ? (cfg.TICKET_SMS_FILENAME || 'ticket_vertical.pdf') : (cfg.TICKET_FILENAME || 'ticket_horizontal.pdf');
+    const orientation = text ? (cfg.TICKET_SMS_ORIENTATION || 'vertical') : (cfg.TICKET_ORIENTATION || 'horizontal');
+    const [qr, template] = await Promise.all([
+      generateQRCode(qrCode),
+      s3.getObject({ Bucket: bucket, Key: key }).promise().then((r) => r.Body)
+    ]);
+    return renderTicketPdf(template, qr, info, orientation);
+  };
+  return {
+    config: cfg,
+    renderPdf,
+    textLink: async (qrCode, info) => {
+      const pdf = await renderPdf(qrCode, info, 'text');
+      const key = `tickets-out/QR-Ticket-${qrCode}-sms.pdf`;
+      await s3.putObject({ Bucket: bucket, Key: key, Body: Buffer.from(pdf), ContentType: 'application/pdf' }).promise();
+      return presignPassTextPdf(bucket, key);
+    },
+    sendEmail: ({ to, subject, text, attachments }) => sendEmailWithMultipleAttachments(cfg.SENDER_EMAIL, to, subject, text, attachments),
+    sendText: (phone, content) => sendSms({ toPhone: phone, body: buildMessageBody(cfg.SMS_SENDER_BRAND, content), clientConfig: cfg, pool })
+  };
+}
+// "Send pass" / "Resend pass" on a member's record.
+app.post('/api/memberships/passes/:id/send', requireAuth, MEMBER_PERMS, (req, res) =>
+  withMembershipPool(req, res, async (pool, config) => {
+    if (!membershipsOn(config)) throw new MembershipError(409, 'Memberships are turned off');
+    const result = await sendMemberPass(pool, idParam(req.params.id), passDeliveryDeps(config, req.user.username, pool));
+    if (!result.via) {
+      const textWords = { sms_disabled: 'texting is off for this venue', no_consent: 'this phone hasn\'t agreed to texts from the venue' }[result.textReason];
+      throw new MembershipError(502, result.emailError || (textWords ? `Not sent: ${textWords}, and there's no email to send it to` : 'The pass couldn\'t be sent'), { textReason: result.textReason });
+    }
+    return { success: true, ...result };
+  }));
+
 app.post('/api/memberships/uses/:id/void', requireAuth, MEMBER_PERMS, (req, res) =>
   withMembershipPool(req, res, async (pool) => voidPassUse(pool, idParam(req.params.id), req.user?.username || 'Main login')));
 
@@ -2258,12 +2312,15 @@ app.post('/api/memberships/sync', requireAuth, MEMBER_PERMS, (req, res) =>
   withMembershipPool(req, res, async (pool, config) => {
     const problem = squareSyncProblem(config);
     if (problem) throw new MembershipError(409, problem);
+    let result;
     try {
-      return await syncSquareMemberships(pool, squareSyncDeps(config));
+      result = await syncSquareMemberships(pool, squareSyncDeps(config));
     } catch (error) {
       console.error('Membership sync:', error.message);
       throw new MembershipError(502, 'Could not read subscriptions from Square. Try again in a minute.');
     }
+    // New Square members get their pass (see MEMBER PASS DELIVERY).
+    return { ...result, passes: await sendPendingPasses(pool, passDeliveryDeps(config, req.user.username, pool)) };
   }));
 
 // Every venue database: the credentials secrets under indieTix/rds/clients/
@@ -2295,6 +2352,13 @@ export async function syncAllMemberships() {
       const problem = squareSyncProblem(config);
       if (problem) continue;
       results[clientId] = await syncSquareMemberships(pool, squareSyncDeps(config));
+      try {
+        const passes = await sendPendingPasses(pool, passDeliveryDeps(config, clientId, pool));
+        if (passes.sent || passes.notSent) results[clientId].passes = passes;
+      } catch (error) {
+        console.error(`Member passes not sent for ${clientId}:`, error.message);
+        results[clientId].passes = { error: error.message };
+      }
     } catch (error) {
       if (error.code === '42P01' || error.code === '42703') continue; // no membership tables yet
       console.error(`Membership sync failed for ${clientId}:`, error.message);
@@ -2303,7 +2367,7 @@ export async function syncAllMemberships() {
       if (pool) await pool.end().catch(() => {});
     }
   }
-  const changed = Object.entries(results).filter(([, r]) => r.created || r.updated || r.error);
+  const changed = Object.entries(results).filter(([, r]) => r.created || r.updated || r.error || r.passes);
   if (changed.length) console.log(`Membership sync: ${JSON.stringify(Object.fromEntries(changed))}`);
   return { venues: Object.keys(results).length, results };
 }
