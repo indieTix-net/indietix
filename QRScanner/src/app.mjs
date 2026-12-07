@@ -28,6 +28,7 @@ import { LEGAL_PAGES, renderLegalPage } from './utils/legal.mjs';
 import { buildEventPages, EVENT_PAGES_FOLDER } from './utils/event-pages.mjs';
 import { boxOfficeFileNames, buildRtsCsv, buildEborXml } from './utils/box-office-files.mjs';
 import { buildZip } from './utils/zip.mjs';
+import { MembershipError, PASS_STATUSES, parseGraceDays, parseReportValue, listPlans, createPlan, updatePlan, listPasses, createPass, getPass, updatePass, findPassByCode, memberAtDoor, admitMember, voidPassUse } from './utils/memberships.mjs';
 import { parseShowtimeLabel, createDraftEvent, publishEventLinks, discardDraftEvent, validateRoomCapacity, ShowtimeError, listEvents, getEventWithShowings, addShowing, editShowing, setShowingSeats, cancelShowing, importFromSquare, getEventDetails, editEventDetails, deleteEvent, showingsForTickets, syncShowingSales, readShowtimeSeats, loadPublicEvents, setPublicListing } from './utils/native-events.mjs';
 import { normalizeSubject, findSubjectRecords, previewRecords, exportRecords, redactRecords, subjectFingerprint, summarizeRecords } from './utils/privacy-requests.mjs';
 import { sendSms, buildMessageBody, normalizeToE164, maskForDisplay } from 'sms-utils';
@@ -2115,6 +2116,119 @@ async function lastCheckIn(pool, ticketId) {
 }
 // ---- END CHECK-IN SAFEGUARDS ----
 
+// ---- MEMBERSHIPS ----
+// Member passes (utils/memberships.mjs; plan in the memberships plan doc).
+// Door: /api/checkin answers a member pass (see MEMBER PASS AT THE DOOR).
+// Management: /api/memberships/* for the Memberships page, edit
+// permission, never for logins with a data filter (passes are personal).
+async function venueConfig(pool) {
+  const r = await pool.query('SELECT "configuration" FROM "Client" LIMIT 1');
+  const c = r.rows[0]?.configuration;
+  return (typeof c === 'string' ? JSON.parse(c) : c) || {};
+}
+const membershipsOn = (config) => config.MEMBERSHIPS_ENABLED === true || config.MEMBERSHIPS_ENABLED === 'true';
+const memberUser = (req) => ({ userType: req.user?.userType === 'client' ? 'client' : 'user', userId: req.user?.userType === 'client' ? null : (req.user?.userId ?? null) });
+
+async function memberPassCheckin(pool, req, pass, source) {
+  const config = await venueConfig(pool);
+  if (!membershipsOn(config)) return { returnStatus: 'failed_member_pass', message: 'Memberships are turned off for this venue', isMemberPass: true };
+  const nowText = venueWallClockNow();
+  const graceDays = parseGraceDays(config.MEMBER_GRACE_DAYS);
+  const admit = req.body.memberAdmit;
+  if (!admit) {
+    const door = await memberAtDoor(pool, pass, { nowText, graceDays });
+    if (door.problem) return { returnStatus: 'failed_member_pass', message: door.problem.message, reason: door.problem.reason, member: door.member, showings: door.showings || [], isMemberPass: true };
+    return { returnStatus: 'needs_member_admit', member: door.member, showings: door.showings, isMemberPass: true };
+  }
+  const showingId = Number(admit.showingId);
+  if (!Number.isInteger(showingId)) return { returnStatus: 'failed_member_pass', message: 'Choose a showing', isMemberPass: true };
+  try {
+    const result = await admitMember(pool, pass.QRCode, showingId, admit.guest === true, {
+      nowText, graceDays, reportValueDefault: config.MEMBER_REPORT_VALUE, location: config.SQUARE_LOCATION_ID, user: memberUser(req)
+    });
+    if (result.alreadyAdmitted) {
+      return { returnStatus: 'member_already_admitted', member: result.member, admittedAt: new Date(result.admittedAt).toISOString(), productName: result.showing.title, showtime: result.showing.label, isMemberPass: true };
+    }
+    for (const t of result.tickets) {
+      await logCheckIn(pool, req, { ticketId: t.id, action: 'check_in', result: 'successful_member_checkin', source });
+    }
+    return { returnStatus: 'successful_member_checkin', member: result.member, admitted: result.tickets.length, guest: result.tickets.length > 1, productName: result.showing.title, showtime: result.showing.label, location: result.showing.venue, isMemberPass: true };
+  } catch (error) {
+    if (error instanceof MembershipError) return { returnStatus: 'failed_member_pass', message: error.message, ...(error.extra || {}), isMemberPass: true };
+    throw error;
+  }
+}
+
+async function withMembershipPool(req, res, work) {
+  if (hasDataFilter(req)) return res.status(403).json({ error: 'Memberships aren\'t available to logins limited to certain events' });
+  let pool;
+  try {
+    pool = await createDbConnection(req.user.dbName);
+    const config = await venueConfig(pool);
+    res.json(await work(pool, config));
+  } catch (error) {
+    if (error instanceof MembershipError) return res.status(error.status).json({ ...(error.extra || {}), error: error.message });
+    if (error.code === '42P01' || error.code === '42703') return res.status(409).json({ error: 'This venue\'s database doesn\'t have memberships yet' });
+    console.error('Memberships error:', error);
+    res.status(500).json({ error: 'Something went wrong with memberships', details: error.message });
+  } finally {
+    if (pool) await pool.end().catch(() => {});
+  }
+}
+const memberDeps = (req, config) => ({
+  normalizePhone: (raw) => { try { return normalizeToE164(raw) || null; } catch { return null; } },
+  createdBy: req.user?.username, today: venueWallClockNow().slice(0, 10), graceDays: config.MEMBER_GRACE_DAYS
+});
+const idParam = (v) => { const n = Number(v); if (!Number.isInteger(n) || n < 1) throw new MembershipError(404, 'Not found'); return n; };
+const MEMBER_PERMS = requirePermission('edit');
+
+app.get('/api/memberships/plans', requireAuth, MEMBER_PERMS, (req, res) =>
+  withMembershipPool(req, res, async (pool, config) => ({ enabled: membershipsOn(config), plans: await listPlans(pool) })));
+app.post('/api/memberships/plans', requireAuth, MEMBER_PERMS, (req, res) =>
+  withMembershipPool(req, res, async (pool) => ({ plan: await createPlan(pool, req.body || {}) })));
+app.put('/api/memberships/plans/:id', requireAuth, MEMBER_PERMS, (req, res) =>
+  withMembershipPool(req, res, async (pool) => ({ plan: await updatePlan(pool, idParam(req.params.id), req.body || {}) })));
+
+app.get('/api/memberships/passes', requireAuth, MEMBER_PERMS, (req, res) =>
+  withMembershipPool(req, res, async (pool) => {
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const pageSize = [25, 50, 100, 200].includes(Number(req.query.pageSize)) ? Number(req.query.pageSize) : 50;
+    const status = PASS_STATUSES.includes(req.query.status) ? req.query.status : '';
+    const planId = Number.parseInt(req.query.planId, 10) || null;
+    return listPasses(pool, { search: String(req.query.search || '').trim().slice(0, 100), planId, status, page, pageSize });
+  }));
+app.post('/api/memberships/passes', requireAuth, MEMBER_PERMS, (req, res) =>
+  withMembershipPool(req, res, async (pool, config) => ({ pass: await createPass(pool, req.body || {}, memberDeps(req, config)) })));
+app.get('/api/memberships/passes/:id', requireAuth, MEMBER_PERMS, (req, res) =>
+  withMembershipPool(req, res, async (pool, config) => ({ pass: await getPass(pool, idParam(req.params.id), memberDeps(req, config)) })));
+app.put('/api/memberships/passes/:id', requireAuth, MEMBER_PERMS, (req, res) =>
+  withMembershipPool(req, res, async (pool, config) => ({ pass: await updatePass(pool, idParam(req.params.id), req.body || {}, memberDeps(req, config)) })));
+// The pass's QR code as a PNG data URL, for the page to show and download.
+app.get('/api/memberships/passes/:id/qr', requireAuth, MEMBER_PERMS, (req, res) =>
+  withMembershipPool(req, res, async (pool, config) => {
+    const pass = await getPass(pool, idParam(req.params.id), memberDeps(req, config));
+    const png = await generateQRCode(pass.qrCode);
+    return { qrCode: pass.qrCode, dataUrl: `data:image/png;base64,${Buffer.from(png).toString('base64')}` };
+  }));
+app.post('/api/memberships/uses/:id/void', requireAuth, MEMBER_PERMS, (req, res) =>
+  withMembershipPool(req, res, async (pool) => voidPassUse(pool, idParam(req.params.id), req.user?.username || 'Main login')));
+
+// Per-event pass settings on the Showtimes page: whether passes work for
+// this event, and the value a member admission reports to distributors.
+app.put('/api/events/:eventId/member-settings', requireAuth, requirePermission('edit'), (req, res) =>
+  withShowtimePool(req, res, async (pool) => {
+    const { eventId } = showtimeIds(req);
+    const passesAllowed = req.body?.passesAllowed;
+    if (typeof passesAllowed !== 'boolean') throw new ShowtimeError(400, 'passesAllowed must be true or false');
+    const raw = req.body?.memberReportValue;
+    const value = raw === null || raw === undefined || raw === '' ? null : parseReportValue(raw);
+    if (value === null && !(raw === null || raw === undefined || raw === '')) throw new ShowtimeError(400, 'Report value must be an amount, like 8.00');
+    const r = await pool.query(`UPDATE "Event" SET "PassesAllowed" = $2, "MemberReportValue" = $3, "UpdatedAt" = NOW() WHERE "ID" = $1 RETURNING "ID"`, [eventId, passesAllowed, value]);
+    if (r.rows.length === 0) throw new ShowtimeError(404, 'Event not found');
+    return { success: true, passesAllowed, memberReportValue: value };
+  }));
+// ---- END MEMBERSHIPS ----
+
 app.post('/api/checkin', requireAuth, requirePermission(...PERMS_DOOR), async (req, res) => {
   const { qrCode, eventName, notes } = req.body;
   // override: the door person saw the showtime warning and chose to admit
@@ -2220,6 +2334,19 @@ app.post('/api/checkin', requireAuth, requirePermission(...PERMS_DOOR), async (r
 
     }
     
+    // ---- MEMBER PASS AT THE DOOR ----
+    // A member pass (MP-...) is answered before skeleton keys. The first
+    // scan spends nothing: it returns who the member is, what's left and
+    // the showings near now (needs_member_admit). The scanner then sends
+    // memberAdmit {showingId, guest} to admit, which makes the $0 tickets.
+    const memberPass = await findPassByCode(userPool, qrCode);
+    if (memberPass) {
+      if (hasDataFilter(req)) { await userPool.end(); return res.json({ returnStatus: 'failed_no_QRCode' }); }
+      const result = await memberPassCheckin(userPool, req, memberPass, source);
+      await userPool.end();
+      return res.json(result);
+    }
+
     // QR code not found in regular tickets, check skeleton keys
     const skeletonKeyResult = await userPool.query(
       'SELECT * FROM "SkeletonKey" WHERE "qrCode" = $1 AND "isActive" = true',
@@ -2237,8 +2364,10 @@ app.post('/api/checkin', requireAuth, requirePermission(...PERMS_DOOR), async (r
     // is a calendar date (not a timestamp), so the key is still good
     // through the end of that day -- only expired once the current date
     // is strictly after it.
+    // Dates are the venue's own calendar (not UTC, which used to end a key
+    // around 6 PM Chicago on its expiry day).
     if (key.expiresAt) {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = venueWallClockNow().slice(0, 10);
       const expiresAtDate = new Date(key.expiresAt).toISOString().slice(0, 10);
       if (today > expiresAtDate) {
         await userPool.end();
@@ -2266,8 +2395,8 @@ app.post('/api/checkin', requireAuth, requirePermission(...PERMS_DOOR), async (r
       const todayUsesResult = await userPool.query(`
         SELECT COUNT(*) FROM "SkeletonKeyUsage"
         WHERE "skeletonKeyId" = $1 
-        AND "usedAt" > CURRENT_DATE
-      `, [key.id]);
+        AND "usedAt" >= ((date_trunc('day', NOW() AT TIME ZONE $2) AT TIME ZONE $2) AT TIME ZONE current_setting('TimeZone'))
+      `, [key.id, venueTz()]);
       
       const todayUses = parseInt(todayUsesResult.rows[0].count);
       
@@ -2281,7 +2410,7 @@ app.post('/api/checkin', requireAuth, requirePermission(...PERMS_DOOR), async (r
       }
     }
     
-    // Check recent use (rate limiting - 5 uses in 10 minutes)
+    // Check recent use (rate limiting: maxUsesPer10Min, default 5 in 10 minutes)
     const recentUsesResult = await userPool.query(`
       SELECT COUNT(*) FROM "SkeletonKeyUsage"
       WHERE "skeletonKeyId" = $1 
@@ -2290,11 +2419,12 @@ app.post('/api/checkin', requireAuth, requirePermission(...PERMS_DOOR), async (r
     
     const recentUses = parseInt(recentUsesResult.rows[0].count);
     
-    if (recentUses >= 5) {
+    const recentLimit = Number.isInteger(key.maxUsesPer10Min) && key.maxUsesPer10Min > 0 ? key.maxUsesPer10Min : 5;
+    if (recentUses >= recentLimit) {
       await userPool.end();
       return res.json({ 
         returnStatus: 'failed_skeleton_key_rate_limit',
-        message: 'Skeleton key used too frequently - possible security issue',
+        message: `Skeleton key used ${recentLimit} times in 10 minutes - wait, or raise its limit`,
         isSkeletonKey: true
       });
     }
@@ -2319,6 +2449,7 @@ app.post('/api/checkin', requireAuth, requirePermission(...PERMS_DOOR), async (r
       returnStatus: 'successful_skeleton_key_checkin',
       message: `Skeleton key accepted: ${key.description}`,
       isSkeletonKey: true,
+      holderName: key.holderName || null,
       keyType: key.keyType,
       description: key.description,
       eventName: key.eventName
@@ -2368,6 +2499,25 @@ app.post('/api/skeleton-keys', requireAuth, requireClientAuth, async (req, res) 
   let userPool;
   try {
     const { qrCode, keyType, description, eventName, maxUsesPerDay, maxTotalUses, expiresAt, isActive } = req.body;
+    // Optional holder (the person a key belongs to) and 10-minute limit.
+    // Only written when given, so a venue database without these columns
+    // yet still creates plain keys.
+    const extras = {};
+    for (const [field, column, max] of [['holderName', 'holderName', 200], ['holderEmail', 'holderEmail', 420]]) {
+      const v = String(req.body[field] || '').trim();
+      if (v) extras[column] = v.slice(0, max);
+    }
+    if (req.body.holderPhone) {
+      let phone = null;
+      try { phone = normalizeToE164(String(req.body.holderPhone)); } catch { phone = null; }
+      if (!phone) return res.status(400).json({ success: false, returnStatus: 'failed_validation', message: 'That phone number doesn\'t look right' });
+      extras.holderPhone = phone;
+    }
+    if (req.body.maxUsesPer10Min !== undefined && req.body.maxUsesPer10Min !== null && req.body.maxUsesPer10Min !== '') {
+      const n = Number(req.body.maxUsesPer10Min);
+      if (!Number.isInteger(n) || n < 1 || n > 1000) return res.status(400).json({ success: false, returnStatus: 'failed_validation', message: 'Uses per 10 minutes must be a whole number from 1 to 1000' });
+      extras.maxUsesPer10Min = n;
+    }
     
     // Validation
     if (!qrCode || !keyType || !description) {
@@ -2396,12 +2546,11 @@ app.post('/api/skeleton-keys', requireAuth, requireClientAuth, async (req, res) 
     }
     
     // Create skeleton key
-    const insertResult = await userPool.query(`
-      INSERT INTO "SkeletonKey"
-      ("qrCode", "keyType", "description", "eventName", "maxUsesPerDay", "maxTotalUses", "expiresAt", "isActive")
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-      RETURNING *
-    `, [qrCode, keyType, description, eventName || null, maxUsesPerDay || null, maxTotalUses || null, expiresAt || null, isActive !== false]);
+    const columns = ['qrCode', 'keyType', 'description', 'eventName', 'maxUsesPerDay', 'maxTotalUses', 'expiresAt', 'isActive', ...Object.keys(extras)];
+    const values = [qrCode, keyType, description, eventName || null, maxUsesPerDay || null, maxTotalUses || null, expiresAt || null, isActive !== false, ...Object.values(extras)];
+    const insertResult = await userPool.query(
+      `INSERT INTO "SkeletonKey" (${columns.map((c) => `"${c}"`).join(', ')}) VALUES (${values.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING *`,
+      values);
     
     await userPool.end();
     
@@ -2576,6 +2725,7 @@ const CLIENT_SETTINGS_KEYS = [
   'LEGAL_NAME', 'LEGAL_SHORT_NAME', 'LEGAL_ADDRESS', 'LEGAL_PHONE', 'LEGAL_EMAIL',
   'LEGAL_STATE', 'LEGAL_COURT_COUNTY', 'SALES_TAX_RATE', 'SCREEN_NUMBERS',
   'MOVIE_TICKET_TYPES', 'EVENT_TICKET_TYPES', 'MOVIE_DISTRIBUTOR', 'EVENT_DISTRIBUTOR', 'ROOM_CAPACITY', 'ENFORCE_CAPACITY', 'PUBLIC_EVENT_PAGES',
+  'MEMBERSHIPS_ENABLED', 'MEMBER_REPORT_VALUE', 'MEMBER_GRACE_DAYS',
   'META_PAGE_ACCESS_TOKEN', 'META_PAGE_ID', 'META_IG_BUSINESS_ID', 'TIKTOK_ACCESS_TOKEN',
   'TIKTOK_REFRESH_TOKEN', 'TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET', 'TIKTOK_PRIVACY_LEVEL'
 ];
@@ -6389,7 +6539,7 @@ app.post('/api/events/import-from-square', requireAuth, requirePermission('edit'
 // in step with the real schema (clientSetup-Teardown's
 // createDatabaseObjects); venue details come from its own settings, never
 // from code. Tables the guard below refuses are deliberately left out.
-const INSIGHTS_BLOCKED_PATTERN = /\b(users|client|apikey|apiidempotency|skeletonkey|optintoken|unsubscribetoken)\b/i;
+const INSIGHTS_BLOCKED_PATTERN = /\b(users|client|apikey|apiidempotency|skeletonkey|memberpass|optintoken|unsubscribetoken)\b/i;
 
 function insightsList(value) {
   let list = value;
