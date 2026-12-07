@@ -1,4 +1,77 @@
 const { Client } = require('pg');
+
+// Membership tables (createDatabaseObjects step 19). migrations.sql's
+// 2026-12-06 block is the same SQL for existing venues; a test keeps the
+// two identical.
+const MEMBERSHIP_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS public."MembershipPlan" (
+  "ID" SERIAL PRIMARY KEY,
+  "Name" VARCHAR(100) NOT NULL,
+  "Description" TEXT,
+  "Covers" VARCHAR(10) NOT NULL DEFAULT 'both' CHECK ("Covers" IN ('movie', 'event', 'both')),
+  "AllowanceCount" INTEGER NOT NULL CHECK ("AllowanceCount" > 0),
+  "AllowancePeriod" VARCHAR(10) NOT NULL CHECK ("AllowancePeriod" IN ('day', 'week', 'month', 'year', 'term')),
+  "DailyCap" INTEGER CHECK ("DailyCap" IS NULL OR "DailyCap" > 0),
+  "GuestsAllowed" BOOLEAN NOT NULL DEFAULT false,
+  "TermMonths" INTEGER CHECK ("TermMonths" IS NULL OR "TermMonths" > 0),
+  "SquarePlanID" VARCHAR(64),
+  "SquarePlanVariationID" VARCHAR(64),
+  "Active" BOOLEAN NOT NULL DEFAULT true,
+  "CreatedAt" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "UpdatedAt" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS public."MemberPass" (
+  "ID" SERIAL PRIMARY KEY,
+  "PlanID" INTEGER NOT NULL,
+  "CustomerID" INTEGER,
+  "HolderName" VARCHAR(200) NOT NULL,
+  "HolderEmail" VARCHAR(420),
+  "HolderPhone" VARCHAR(20),
+  "QRCode" VARCHAR(64) NOT NULL UNIQUE,
+  "Status" VARCHAR(20) NOT NULL DEFAULT 'active' CHECK ("Status" IN ('active', 'past_due', 'paused', 'cancelled', 'ended')),
+  "StartsOn" DATE NOT NULL,
+  "PaidThrough" DATE NOT NULL,
+  "GraceUntil" DATE,
+  "Source" VARCHAR(20) NOT NULL DEFAULT 'manual',
+  "SquareSubscriptionID" VARCHAR(64),
+  "SquareCustomerID" VARCHAR(64),
+  "Notes" TEXT,
+  "CancelledAt" TIMESTAMP WITHOUT TIME ZONE,
+  "CreatedBy" VARCHAR(100),
+  "CreatedAt" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "UpdatedAt" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS "MemberPass_PlanID_idx" ON public."MemberPass" ("PlanID");
+CREATE INDEX IF NOT EXISTS "MemberPass_CustomerID_idx" ON public."MemberPass" ("CustomerID");
+
+CREATE TABLE IF NOT EXISTS public."PassUse" (
+  "ID" SERIAL PRIMARY KEY,
+  "MemberPassID" INTEGER NOT NULL,
+  "QRCodeProductID" INTEGER,
+  "ShowingID" INTEGER NOT NULL,
+  "ShowDate" DATE NOT NULL,
+  "PeriodStart" DATE NOT NULL,
+  "Guest" BOOLEAN NOT NULL DEFAULT false,
+  "Reserved" BOOLEAN NOT NULL DEFAULT false,
+  "UserType" VARCHAR(10),
+  "UserID" INTEGER,
+  "UsedAt" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "VoidedAt" TIMESTAMP WITHOUT TIME ZONE,
+  "VoidedBy" VARCHAR(100)
+);
+CREATE INDEX IF NOT EXISTS "PassUse_MemberPassID_idx" ON public."PassUse" ("MemberPassID");
+CREATE INDEX IF NOT EXISTS "PassUse_ShowingID_idx" ON public."PassUse" ("ShowingID");
+
+ALTER TABLE public."Event" ADD COLUMN IF NOT EXISTS "PassesAllowed" BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE public."Event" ADD COLUMN IF NOT EXISTS "MemberReportValue" NUMERIC(10,2);
+ALTER TABLE public."QRCodeProduct" ADD COLUMN IF NOT EXISTS "ReportedValue" NUMERIC(19,4);
+ALTER TABLE public."SkeletonKey" ADD COLUMN IF NOT EXISTS "maxUsesPer10Min" INTEGER;
+ALTER TABLE public."SkeletonKey" ADD COLUMN IF NOT EXISTS "holderName" VARCHAR(200);
+ALTER TABLE public."SkeletonKey" ADD COLUMN IF NOT EXISTS "holderEmail" VARCHAR(420);
+ALTER TABLE public."SkeletonKey" ADD COLUMN IF NOT EXISTS "holderPhone" VARCHAR(20);
+`;
+
 const { S3Client, CreateBucketCommand, DeleteBucketCommand, ListObjectsV2Command, DeleteObjectsCommand, GetObjectCommand, CopyObjectCommand, PutObjectCommand, PutBucketPolicyCommand, PutBucketCorsCommand, PutPublicAccessBlockCommand } = require('@aws-sdk/client-s3');
 const { SecretsManagerClient, GetSecretValueCommand, CreateSecretCommand, DeleteSecretCommand } = require('@aws-sdk/client-secrets-manager');
 const bcrypt = require('bcryptjs');
@@ -545,7 +618,11 @@ async function createDatabaseObjects(dbConfig, clientUsername, theaterId, theate
         "expiresAt" DATE,
         "createdAt" TIMESTAMP DEFAULT NOW(),
         "lastUsedAt" TIMESTAMP,
-        "totalUses" INTEGER DEFAULT 0
+        "totalUses" INTEGER DEFAULT 0,
+        "maxUsesPer10Min" INTEGER,
+        "holderName" VARCHAR(200),
+        "holderEmail" VARCHAR(420),
+        "holderPhone" VARCHAR(20)
       );
 
       CREATE INDEX IF NOT EXISTS idx_skeleton_key_qrcode ON public."SkeletonKey"("qrCode");
@@ -934,6 +1011,15 @@ CREATE INDEX IF NOT EXISTS "CheckInLog_QRCodeProductID_idx" ON public."CheckInLo
 CREATE INDEX IF NOT EXISTS "CheckInLog_CreatedAt_idx" ON public."CheckInLog" ("CreatedAt");`);
     console.log('CheckInLog table created');
 
+    // 19. MEMBERSHIPS -- member passes (QRScanner MEMBERSHIPS, see the
+    // memberships plan). A plan says what a pass covers and its allowance
+    // per period; a pass is one member's QR code; each admission is a
+    // PassUse row plus a $0 "Member" QRCodeProduct ticket on the showing,
+    // so capacity, check-in and reports count it. ReportedValue is what
+    // that ticket reports to distributors (bdor_for_date). No FKs.
+    await pgClient.query(MEMBERSHIP_SCHEMA_SQL);
+    console.log('Membership tables created');
+
     // ===========================================================
     // FUNCTIONS
     // ===========================================================
@@ -988,6 +1074,11 @@ CREATE INDEX IF NOT EXISTS "CheckInLog_CreatedAt_idx" ON public."CheckInLog" ("C
     // this function previously only checked for 'refunded'/'transferred'
     // and silently counted cancelled tickets as full-price sales.
     //
+    // Member admissions (QRScanner MEMBERSHIPS) are $0 tickets carrying a
+    // ReportedValue: the amount reported to distributors instead of the $0
+    // price. Every other ticket has ReportedValue NULL, so it reports its
+    // price exactly as before.
+    //
     // Gross is tax-inclusive (the price the customer paid).
     // Net is tax-exclusive (Gross / (1 + SALES_TAX_RATE/100)). Tax = Gross - Net.
     // SALES_TAX_RATE and SCREEN_NUMBERS are read from Client Settings each
@@ -1026,19 +1117,19 @@ CREATE INDEX IF NOT EXISTS "CheckInLog_CreatedAt_idx" ON public."CheckInLog" ("C
               "ProductSeatCode" AS "Ticket Type",
               CASE
                   WHEN "Status"::text IN ('refunded', 'transferred', 'cancelled') THEN 0::numeric
-                  ELSE round("ProductPrice", 2)
+                  ELSE round(coalesce("ReportedValue", "ProductPrice"), 2)
               END AS "Gross",
               CASE
                   WHEN "Status"::text IN ('refunded', 'transferred', 'cancelled') THEN 0::numeric
-                  ELSE round("ProductPrice" / settings.tax_divisor, 2)
+                  ELSE round(coalesce("ReportedValue", "ProductPrice") / settings.tax_divisor, 2)
               END AS "Net",
               CASE
                   WHEN "Status"::text IN ('refunded', 'transferred', 'cancelled') THEN 0::numeric
-                  ELSE round("ProductPrice", 2) - round("ProductPrice" / settings.tax_divisor, 2)
+                  ELSE round(coalesce("ReportedValue", "ProductPrice"), 2) - round(coalesce("ReportedValue", "ProductPrice") / settings.tax_divisor, 2)
               END AS "Tax",
               CASE
                   WHEN "Status"::text IN ('refunded', 'transferred', 'cancelled') THEN 0
-                  WHEN "ProductPrice" > 0::numeric THEN 1
+                  WHEN coalesce("ReportedValue", "ProductPrice") > 0::numeric THEN 1
                   ELSE 0
               END AS "Sold",
               CASE
@@ -1199,6 +1290,9 @@ async function insertClientRecord(dbConfig, clientUsername, clientData) {
       "EVENT_LOCATIONS": ["Main Auditorium"],
       "SALES_TAX_RATE": "",                                   // optional: percent included in ticket prices, split out of Gross in box-office reports (blank = no tax)
       "ROOM_CAPACITY": {},
+      "MEMBERSHIPS_ENABLED": "false",                         // "true" = member passes (QRScanner MEMBERSHIPS): plans, passes, admissions at the door
+      "MEMBER_REPORT_VALUE": "",                              // optional: amount each $0 member admission reports to distributors (blank = 0); overridable per event
+      "MEMBER_GRACE_DAYS": "3",                               // days a pass keeps working after a failed subscription payment
       "PUBLIC_EVENT_PAGES": "false",                          // "true" = public event pages with Google event data at <SITE_SUBDOMAIN>.<domain>/events/ (QRScanner PUBLIC EVENT PAGES); needs a claimed web address
       "ENFORCE_CAPACITY": "false",                            // "true" = getSquareOrders removes a showtime from Square when it's sold out (sold reaches capacity minus held seats). Off until the venue's capacities are set                                    // optional: {"room name": seats}; each new showing starts with its room's seats (blank/missing = no limit). Rooms are EVENT_LOCATIONS
       "SCREEN_NUMBERS": {},                                   // optional: {"text in a ticket's venue": "screen number"} for box-office reports; no match = screen 1
@@ -1357,6 +1451,9 @@ async function insertClientRecord(dbConfig, clientUsername, clientData) {
         "ROOM_CAPACITY",
         "ENFORCE_CAPACITY",
         "PUBLIC_EVENT_PAGES",
+        "MEMBERSHIPS_ENABLED",
+        "MEMBER_REPORT_VALUE",
+        "MEMBER_GRACE_DAYS",
         "MOVIE_TICKET_TYPES",
         "EVENT_TICKET_TYPES",
         "MOVIE_DISTRIBUTOR",
@@ -2246,6 +2343,7 @@ exports.handler = async (event, context) => {
 // creation, S3 buckets, Secrets Manager) that exports.handler also does.
 // Does NOT change exports.handler's own behavior.
 exports.createDatabaseObjects = createDatabaseObjects;
+exports.MEMBERSHIP_SCHEMA_SQL = MEMBERSHIP_SCHEMA_SQL;
 exports.createS3Buckets = createS3Buckets;
 exports.deleteVenueLogos = deleteVenueLogos;
 exports.deleteVenueSite = deleteVenueSite;

@@ -1426,3 +1426,204 @@ COMMIT;
 -- treats a missing column as "listed", so this can run before or after
 -- that deploy.
 ALTER TABLE public."Event" ADD COLUMN IF NOT EXISTS "PublicListing" BOOLEAN NOT NULL DEFAULT true;
+
+
+-- ============================================================
+-- 2026-12-06: memberships (QRScanner MEMBERSHIPS)
+-- ============================================================
+-- Member plans, passes and admissions; per-event "no passes" switch and
+-- report value; QRCodeProduct.ReportedValue; skeleton key holder fields
+-- and per-key 10-minute limit. Same SQL as MEMBERSHIP_SCHEMA_SQL in
+-- src/index.js (a test keeps them identical). QRScanner works without
+-- these (memberships stay unavailable), so this can run before or after
+-- that deploy.
+BEGIN;
+
+CREATE TABLE IF NOT EXISTS public."MembershipPlan" (
+  "ID" SERIAL PRIMARY KEY,
+  "Name" VARCHAR(100) NOT NULL,
+  "Description" TEXT,
+  "Covers" VARCHAR(10) NOT NULL DEFAULT 'both' CHECK ("Covers" IN ('movie', 'event', 'both')),
+  "AllowanceCount" INTEGER NOT NULL CHECK ("AllowanceCount" > 0),
+  "AllowancePeriod" VARCHAR(10) NOT NULL CHECK ("AllowancePeriod" IN ('day', 'week', 'month', 'year', 'term')),
+  "DailyCap" INTEGER CHECK ("DailyCap" IS NULL OR "DailyCap" > 0),
+  "GuestsAllowed" BOOLEAN NOT NULL DEFAULT false,
+  "TermMonths" INTEGER CHECK ("TermMonths" IS NULL OR "TermMonths" > 0),
+  "SquarePlanID" VARCHAR(64),
+  "SquarePlanVariationID" VARCHAR(64),
+  "Active" BOOLEAN NOT NULL DEFAULT true,
+  "CreatedAt" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "UpdatedAt" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS public."MemberPass" (
+  "ID" SERIAL PRIMARY KEY,
+  "PlanID" INTEGER NOT NULL,
+  "CustomerID" INTEGER,
+  "HolderName" VARCHAR(200) NOT NULL,
+  "HolderEmail" VARCHAR(420),
+  "HolderPhone" VARCHAR(20),
+  "QRCode" VARCHAR(64) NOT NULL UNIQUE,
+  "Status" VARCHAR(20) NOT NULL DEFAULT 'active' CHECK ("Status" IN ('active', 'past_due', 'paused', 'cancelled', 'ended')),
+  "StartsOn" DATE NOT NULL,
+  "PaidThrough" DATE NOT NULL,
+  "GraceUntil" DATE,
+  "Source" VARCHAR(20) NOT NULL DEFAULT 'manual',
+  "SquareSubscriptionID" VARCHAR(64),
+  "SquareCustomerID" VARCHAR(64),
+  "Notes" TEXT,
+  "CancelledAt" TIMESTAMP WITHOUT TIME ZONE,
+  "CreatedBy" VARCHAR(100),
+  "CreatedAt" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "UpdatedAt" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS "MemberPass_PlanID_idx" ON public."MemberPass" ("PlanID");
+CREATE INDEX IF NOT EXISTS "MemberPass_CustomerID_idx" ON public."MemberPass" ("CustomerID");
+
+CREATE TABLE IF NOT EXISTS public."PassUse" (
+  "ID" SERIAL PRIMARY KEY,
+  "MemberPassID" INTEGER NOT NULL,
+  "QRCodeProductID" INTEGER,
+  "ShowingID" INTEGER NOT NULL,
+  "ShowDate" DATE NOT NULL,
+  "PeriodStart" DATE NOT NULL,
+  "Guest" BOOLEAN NOT NULL DEFAULT false,
+  "Reserved" BOOLEAN NOT NULL DEFAULT false,
+  "UserType" VARCHAR(10),
+  "UserID" INTEGER,
+  "UsedAt" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "VoidedAt" TIMESTAMP WITHOUT TIME ZONE,
+  "VoidedBy" VARCHAR(100)
+);
+CREATE INDEX IF NOT EXISTS "PassUse_MemberPassID_idx" ON public."PassUse" ("MemberPassID");
+CREATE INDEX IF NOT EXISTS "PassUse_ShowingID_idx" ON public."PassUse" ("ShowingID");
+
+ALTER TABLE public."Event" ADD COLUMN IF NOT EXISTS "PassesAllowed" BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE public."Event" ADD COLUMN IF NOT EXISTS "MemberReportValue" NUMERIC(10,2);
+ALTER TABLE public."QRCodeProduct" ADD COLUMN IF NOT EXISTS "ReportedValue" NUMERIC(19,4);
+ALTER TABLE public."SkeletonKey" ADD COLUMN IF NOT EXISTS "maxUsesPer10Min" INTEGER;
+ALTER TABLE public."SkeletonKey" ADD COLUMN IF NOT EXISTS "holderName" VARCHAR(200);
+ALTER TABLE public."SkeletonKey" ADD COLUMN IF NOT EXISTS "holderEmail" VARCHAR(420);
+ALTER TABLE public."SkeletonKey" ADD COLUMN IF NOT EXISTS "holderPhone" VARCHAR(20);
+COMMIT;
+
+-- ============================================================
+-- 2026-12-06: bdor_for_date reports member admissions' ReportedValue
+-- ============================================================
+-- Same function as the 2026-11-01 step, except Gross/Net/Tax/Sold use
+-- coalesce("ReportedValue", "ProductPrice"). ReportedValue is NULL on
+-- every ticket except member admissions, so all other tickets report
+-- exactly as before. Must run AFTER the block above (needs the column).
+-- Runs as the owner of bdor_for_date (on some venues, the cluster master).
+-- Idempotent: safe to re-run.
+-- ============================================================
+
+DO $migration$
+DECLARE
+  cfg jsonb;
+  old_def text;
+  divisor numeric;
+  screens jsonb;
+  theatre_id text;
+  theatre_name text;
+  film_code_prefix text;
+BEGIN
+  SELECT "configuration"::jsonb INTO cfg FROM public."Client" LIMIT 1;
+  old_def := pg_get_functiondef(to_regprocedure('public.bdor_for_date(date)'));
+
+  IF cfg IS NOT NULL AND NOT (cfg ? 'SALES_TAX_RATE') THEN
+    divisor := substring(old_def FROM '"ProductPrice" / ([0-9]+[.][0-9]+), 2\)')::numeric;
+    UPDATE public."Client"
+    SET "configuration" = "configuration"::jsonb || jsonb_build_object('SALES_TAX_RATE',
+          CASE WHEN divisor IS NULL THEN '' ELSE trim_scale((divisor - 1) * 100)::text END),
+      "updatedDate" = CURRENT_TIMESTAMP;
+  END IF;
+
+  IF cfg IS NOT NULL AND NOT (cfg ? 'SCREEN_NUMBERS') THEN
+    SELECT coalesce(jsonb_object_agg(m[1], m[2]), '{}'::jsonb) INTO screens
+    FROM regexp_matches(coalesce(old_def, ''), 'ILIKE ''%([^%'']+)%'' THEN ''([0-9]+)''', 'g') AS m;
+    UPDATE public."Client"
+    SET "configuration" = "configuration"::jsonb || jsonb_build_object('SCREEN_NUMBERS', screens),
+      "updatedDate" = CURRENT_TIMESTAMP;
+  END IF;
+
+  theatre_id := cfg->>'THEATER_ID';
+  theatre_name := cfg->>'THEATER_NAME';
+  film_code_prefix := cfg->>'FILM_CODE_PREFIX';
+  IF theatre_id IS NULL OR theatre_id !~ '^[0-9]+$' THEN
+    RAISE EXCEPTION 'bdor_for_date: THEATER_ID must be digits, got %', coalesce(theatre_id, '(missing)');
+  END IF;
+  IF coalesce(theatre_name, '') = '' THEN
+    RAISE EXCEPTION 'bdor_for_date: THEATER_NAME is missing';
+  END IF;
+  IF film_code_prefix IS NULL OR film_code_prefix !~ '^[A-Z0-9]{2,4}$' THEN
+    RAISE EXCEPTION 'bdor_for_date: FILM_CODE_PREFIX must be 2-4 uppercase letters/digits, got %', coalesce(film_code_prefix, '(missing)');
+  END IF;
+
+  EXECUTE format($sql$
+CREATE OR REPLACE FUNCTION public.bdor_for_date(p_report_date date)
+ RETURNS TABLE("TheatreID" integer, "Theatre Name" text, "Film Code" text, "Screen" text, "Title" character varying, "Distributor" character varying, "Showtime" text, "Ticket Type" character varying, "Gross" numeric, "Net" numeric, "Tax" numeric, "Sold" integer, "Refunded" integer, "Open" integer, "Close" integer)
+ LANGUAGE sql
+ STABLE
+AS $fn$
+    SELECT
+        %s AS "TheatreID",
+        %L::text AS "Theatre Name",
+        %L::text || substring(md5("ProductName"::text), 1, 6) AS "Film Code",
+        coalesce((
+            SELECT screen.value
+            FROM jsonb_each_text(settings.screen_numbers) AS screen
+            WHERE screen.key <> ''
+              AND strpos(lower("ProductVenue"::text), lower(screen.key)) > 0
+            ORDER BY length(screen.key) DESC, screen.key
+            LIMIT 1
+        ), '1') AS "Screen",
+        "ProductName" AS "Title",
+        "Distributor",
+        to_char("ProductDate", 'YYYYMMDDHH24MI') AS "Showtime",
+        "ProductSeatCode" AS "Ticket Type",
+        CASE
+            WHEN "Status"::text IN ('refunded', 'transferred', 'cancelled') THEN 0::numeric
+            ELSE round(coalesce("ReportedValue", "ProductPrice"), 2)
+        END AS "Gross",
+        CASE
+            WHEN "Status"::text IN ('refunded', 'transferred', 'cancelled') THEN 0::numeric
+            ELSE round(coalesce("ReportedValue", "ProductPrice") / settings.tax_divisor, 2)
+        END AS "Net",
+        CASE
+            WHEN "Status"::text IN ('refunded', 'transferred', 'cancelled') THEN 0::numeric
+            ELSE round(coalesce("ReportedValue", "ProductPrice"), 2) - round(coalesce("ReportedValue", "ProductPrice") / settings.tax_divisor, 2)
+        END AS "Tax",
+        CASE
+            WHEN "Status"::text IN ('refunded', 'transferred', 'cancelled') THEN 0
+            WHEN coalesce("ReportedValue", "ProductPrice") > 0::numeric THEN 1
+            ELSE 0
+        END AS "Sold",
+        CASE
+            WHEN "Status"::text = 'refunded' THEN 1
+            ELSE 0
+        END AS "Refunded",
+        0 AS "Open",
+        1 AS "Close"
+    FROM "QRCodeProduct"
+    CROSS JOIN (
+        -- Read when the report runs, from this venue's Client Settings:
+        -- SALES_TAX_RATE, the percent included in ticket prices (blank
+        -- or not a number = no tax), and SCREEN_NUMBERS, {"text in the
+        -- ticket's venue": "screen"} (longest match wins; none = 1).
+        SELECT
+            1 + CASE WHEN cfg.c->>'SALES_TAX_RATE' ~ '^[0-9]+([.][0-9]+)?$'
+                     THEN (cfg.c->>'SALES_TAX_RATE')::numeric / 100
+                     ELSE 0 END AS tax_divisor,
+            CASE WHEN jsonb_typeof(cfg.c->'SCREEN_NUMBERS') = 'object'
+                 THEN cfg.c->'SCREEN_NUMBERS'
+                 ELSE '{}'::jsonb END AS screen_numbers
+        FROM (SELECT (SELECT "configuration"::jsonb FROM public."Client" LIMIT 1) AS c) AS cfg
+    ) AS settings
+    WHERE "ProductType"::text = 'Movie'
+      AND "ProductDate" IS NOT NULL
+      AND "ProductDate"::date = p_report_date;
+$fn$;
+$sql$, theatre_id::integer, theatre_name, film_code_prefix);
+END
+$migration$;
