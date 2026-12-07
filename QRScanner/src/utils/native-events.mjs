@@ -277,6 +277,9 @@ export async function getEventWithShowings(pool, eventId) {
       id: e.ID, kind: e.Kind, title: e.Title, eventType: e.EventType, distributor: e.Distributor, status: e.Status,
       description: e.Description || '', posterUrl: e.PosterUrl || null, ticketsEver: ever.rows[0].n,
       publicListing: e.PublicListing !== false,
+      // MEMBERSHIPS: passes allowed for this event, and its report value override.
+      passesAllowed: e.PassesAllowed !== false,
+      memberReportValue: e.MemberReportValue === null || e.MemberReportValue === undefined ? null : Number(e.MemberReportValue),
       showings: showings.rows.map((s) => ({
         id: s.ID, label: s.Label, startsAt: s.StartsAtText, venue: s.Venue, descriptors: s.Descriptors,
         status: s.Status, capacity: s.Capacity, heldSeats: s.HeldSeats, sold: s.Sold, isPast: s.IsPast,

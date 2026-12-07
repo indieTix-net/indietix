@@ -52,6 +52,16 @@
                             <input class="form-check-input" type="checkbox" id="hide-public">
                             <label class="form-check-label" for="hide-public">Don't list publicly (no public event page, when those are on in Client Settings)</label>
                         </div>
+                        <div class="member-settings" id="member-settings">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="no-passes">
+                                <label class="form-check-label" for="no-passes">No member passes for this show (when Memberships are on)</label>
+                            </div>
+                            <label class="member-value-label" for="member-value">Member admission value for box office reports
+                                <input type="text" inputmode="decimal" id="member-value" class="form-control form-control-sm" placeholder="Client Settings value">
+                            </label>
+                            <button type="button" id="member-value-save" class="btn btn-outline-primary btn-sm">Save value</button>
+                        </div>
                     </div>
                     <div class="row-actions">
                         <button type="button" id="edit-details-btn" class="btn btn-outline-primary btn-sm">Edit name, description, poster</button>

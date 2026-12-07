@@ -153,6 +153,28 @@
                         </div>
                     </div>
 
+                    <!-- MEMBERSHIPS (memberships.html; saved with Save Changes) -->
+                    <div class="mb-3" id="memberships-settings">
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="memberships-enabled">
+                            <label class="form-check-label" for="memberships-enabled">
+                                Memberships: member passes work at the door (set up plans and members on the Memberships page)
+                            </label>
+                        </div>
+                        <div class="row mt-2">
+                            <div class="col-md-6 mb-2">
+                                <label for="member-report-value" class="form-label">Member admission value for box office reports</label>
+                                <input type="text" inputmode="decimal" class="form-control" id="member-report-value" placeholder="e.g. 8.00 (blank = 0)">
+                                <div class="form-text">What each $0 member admission reports to distributors. A movie or event can use its own value (Showtimes page).</div>
+                            </div>
+                            <div class="col-md-6 mb-2">
+                                <label for="member-grace-days" class="form-label">Grace days after a missed payment</label>
+                                <input type="number" min="0" max="60" class="form-control" id="member-grace-days" placeholder="3">
+                                <div class="form-text">A pass keeps working this many days while the payment is retried.</div>
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- Customer privacy requests (privacy-requests.html, client login only) -->
                     <p class="mb-3">Customer asked for their data, or to be erased? <a href="privacy-requests.html">Open Privacy Requests</a></p>
 
@@ -820,6 +842,29 @@
                                         Active (can be used for check-in)
                                     </label>
                                 </div>
+                            </div>
+                        </div>
+
+                        <div class="row">
+                            <div class="col-md-4 mb-3">
+                                <label for="sk-holder-name" class="form-label">Belongs To (Optional)</label>
+                                <input type="text" class="form-control" id="sk-holder-name" maxlength="200" placeholder="e.g. Jo Smith">
+                                <div class="form-text">Shown when the key is scanned</div>
+                            </div>
+                            <div class="col-md-4 mb-3">
+                                <label for="sk-holder-email" class="form-label">Their Email (Optional)</label>
+                                <input type="email" class="form-control" id="sk-holder-email">
+                            </div>
+                            <div class="col-md-4 mb-3">
+                                <label for="sk-holder-phone" class="form-label">Their Phone (Optional)</label>
+                                <input type="tel" class="form-control" id="sk-holder-phone">
+                            </div>
+                        </div>
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label for="sk-max-10min" class="form-label">Max Uses in 10 Minutes</label>
+                                <input type="number" class="form-control" id="sk-max-10min" placeholder="5" min="1" max="1000">
+                                <div class="form-text">Stops a copied code being passed down a line. Raise it for a group comp.</div>
                             </div>
                         </div>
 

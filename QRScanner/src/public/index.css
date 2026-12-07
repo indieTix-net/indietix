@@ -93,3 +93,10 @@
 #action-container {
   text-align: center;
 }
+
+/* ---- MEMBER PASSES: the member panel (index.js) ---- */
+.member-admit-panel { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+.member-admit-panel .member-showing { flex-wrap: wrap; align-items: center; gap: 8px; }
+.member-showing-label { flex: 1 1 100%; font-weight: 600; text-align: left; }
+.member-showing-blocked { flex: 1 1 100%; text-align: left; opacity: 0.75; font-style: italic; }
+.member-admit-panel button:disabled { opacity: 0.45; cursor: not-allowed; }

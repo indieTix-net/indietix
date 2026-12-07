@@ -438,7 +438,7 @@ export function generateDemo({ seed = 20260401, now = new Date(), clientId, site
           ProductPrice: v.price, ProductID: show.item.productId, EmailAddress: orderRow.EmailAddress,
           FirstName: orderRow.FirstName, LastName: orderRow.LastName, PhoneNumber: orderRow.PhoneNumber,
           Distributor: show.item.distributor, ProductVenue: show.item.room, ProductSeatCode: v.name,
-          Status: 'valid', CustomerID: orderRow.CustomerID, ShowingID: show.showingId
+          Status: 'valid', CustomerID: orderRow.CustomerID, ShowingID: show.showingId, ReportedValue: null
         };
         tickets.push(ticket);
         orderTickets.push(ticket);
@@ -558,7 +558,7 @@ export function generateDemo({ seed = 20260401, now = new Date(), clientId, site
   }
 
   // One staff comp pass, used a few times.
-  const skeletonKeys = [{ id: 1, qrCode: `MARQUEE-STAFF-COMP-${rand.token().slice(0, 10)}`, description: 'Staff comp pass', eventName: null, keyType: 'staff', isActive: true, maxUsesPerDay: 4, maxTotalUses: null, expiresAt: null, createdAt: sqlTime(toUtc(new Date(today.getTime() - 200 * DAY))), lastUsedAt: null, totalUses: 0 }];
+  const skeletonKeys = [{ id: 1, qrCode: `MARQUEE-STAFF-COMP-${rand.token().slice(0, 10)}`, description: 'Staff comp pass', eventName: null, keyType: 'staff', isActive: true, maxUsesPerDay: 4, maxTotalUses: null, expiresAt: null, createdAt: sqlTime(toUtc(new Date(today.getTime() - 200 * DAY))), lastUsedAt: null, totalUses: 0, maxUsesPer10Min: null, holderName: `${STAFF[0].first} ${STAFF[0].last}`, holderEmail: `${STAFF[0].username}@example.com`, holderPhone: null }];
   const skeletonUsage = [];
   for (const show of sortedShows.filter(s => toUtc(s.local) < now).slice(-60)) {
     if (!rand.chance(0.18)) continue;
@@ -589,18 +589,22 @@ export function generateDemo({ seed = 20260401, now = new Date(), clientId, site
     LEGAL_NAME: DEMO_VENUE.legalName, LEGAL_SHORT_NAME: DEMO_VENUE.name, LEGAL_ADDRESS: `100 Example Street, ${DEMO_VENUE.city} 00000`,
     LEGAL_PHONE: '(785) 555-0100', LEGAL_EMAIL: 'hello@example.com', LEGAL_STATE: 'Kansas', LEGAL_COURT_COUNTY: 'Example County',
     // Public event pages at <web address>/events/ once the venue has a web address
-    PUBLIC_EVENT_PAGES: 'true'
+    PUBLIC_EVENT_PAGES: 'true',
+    // Memberships: three plans and a dozen members (buildMemberships)
+    MEMBERSHIPS_ENABLED: 'true', MEMBER_REPORT_VALUE: '8.00', MEMBER_GRACE_DAYS: '3'
   };
 
   const native = buildNativeEvents(nativeRand, shows, tickets, now);
+  const members = buildMemberships(makeRandom(seed + 2), shows, native.events, customers, now, today, tickets.length);
 
   return {
     venue: DEMO_VENUE, settings,
     tables: {
-      Customer: customers, Order: orders, QRCodeProduct: tickets, QRCodeProductToOrder: links,
+      Customer: customers, Order: orders, QRCodeProduct: [...tickets, ...members.tickets], QRCodeProductToOrder: links,
       Event: native.events, TicketType: native.ticketTypes, Showing: native.showings, ExternalCatalogLink: native.catalogLinks,
       SmsConsent: consents, SmsOutboundLog: smsLog, MarketingPost: posts, MarketingEmailContact: emailContacts,
-      SkeletonKey: skeletonKeys, SkeletonKeyUsage: skeletonUsage, Users: users
+      SkeletonKey: skeletonKeys, SkeletonKeyUsage: skeletonUsage, Users: users,
+      MembershipPlan: members.plans, MemberPass: members.passes, PassUse: members.uses
     },
     logins: { staff: STAFF.map(u => u.username), guests: GUESTS.map(u => u.username) },
     summary: {
@@ -641,9 +645,12 @@ function buildNativeEvents(rand, shows, tickets, now) {
       PosterUrl: null, Status: upcoming ? 'active' : 'archived', CreatedBy: 'demo', CreatedAt: createdAt, UpdatedAt: createdAt,
       // The first upcoming live show is kept off the public event pages
       // (Showtimes page "Don't list publicly"), so the demo shows both.
-      PublicListing: true
+      PublicListing: true,
+      // Memberships: passes work everywhere except one upcoming live show.
+      PassesAllowed: true, MemberReportValue: null
     };
     if (upcoming && event.Kind === 'event' && !events.some(e => e.PublicListing === false)) event.PublicListing = false;
+    if (upcoming && event.Kind === 'event' && event.PublicListing && !events.some(e => e.PassesAllowed === false)) event.PassesAllowed = false;
     events.push(event);
     link('event', event.ID, 'ITEM', item.productId);
     link('event', event.ID, 'MODIFIER_LIST', rand.squareId());
@@ -671,6 +678,99 @@ function buildNativeEvents(rand, shows, tickets, now) {
   return { events, ticketTypes, showings, catalogLinks };
 }
 
+// ---- memberships: plans, members and their past admissions ----
+// Three plans, a dozen members (made-up customers) in every status, and
+// member admissions on past shows in the last 60 days: each a $0 "Member"
+// ticket (no order; reports $8.00 to distributors) plus a PassUse row,
+// within the plan's allowance. From its own random stream, so the rest of
+// the venue is unchanged. Member tickets are extra to --tickets.
+function buildMemberships(rand, shows, events, customers, now, today, firstTicketId) {
+  const iso = (d) => d.toISOString().slice(0, 10);
+  const addMonths = (d, n) => { const x = new Date(d); const day = x.getUTCDate(); x.setUTCDate(1); x.setUTCMonth(x.getUTCMonth() + n); x.setUTCDate(Math.min(day, new Date(Date.UTC(x.getUTCFullYear(), x.getUTCMonth() + 1, 0)).getUTCDate())); return x; };
+  const created = sqlTime(toUtc(new Date(today.getTime() - 120 * DAY)));
+  const plan = (ID, Name, Covers, AllowanceCount, AllowancePeriod, extra = {}) => ({
+    ID, Name, Description: null, Covers, AllowanceCount, AllowancePeriod, DailyCap: null, GuestsAllowed: false, TermMonths: null,
+    SquarePlanID: null, SquarePlanVariationID: null, Active: true, CreatedAt: created, UpdatedAt: created, ...extra
+  });
+  const plans = [
+    plan(1, 'Movie Club', 'movie', 2, 'month', { GuestsAllowed: true, Description: 'Two movies a month; bring a friend on one' }),
+    plan(2, 'Live Pass', 'event', 1, 'month'),
+    plan(3, 'All Access', 'both', 4, 'month', { DailyCap: 1, GuestsAllowed: true, TermMonths: 12 })
+  ];
+  const people = customers.filter(c => c.Email && c.FirstName).slice(0, 40);
+  const statuses = ['active', 'active', 'active', 'active', 'active', 'active', 'active', 'active', 'past_due', 'cancelled', 'paused', 'ended'];
+  const passes = [];
+  statuses.forEach((Status, i) => {
+    const c = people[(i * 3) % Math.max(1, people.length)];
+    if (!c) return;
+    const p = plans[i % plans.length];
+    const starts = new Date(today.getTime() - rand.int(20, 200) * DAY);
+    let paid = starts;
+    while (paid <= today) paid = addMonths(paid, p.TermMonths || 1);
+    paid = new Date(paid.getTime() - DAY);
+    if (Status === 'ended') paid = new Date(today.getTime() - 20 * DAY);
+    if (Status === 'past_due') paid = new Date(today.getTime() - 1 * DAY);
+    passes.push({
+      ID: passes.length + 1, PlanID: p.ID, CustomerID: c.ID, HolderName: `${c.FirstName} ${c.LastName}`, HolderEmail: c.Email, HolderPhone: c.PhoneNumber,
+      QRCode: `MP-${rand.token()}`, Status, StartsOn: iso(starts), PaidThrough: iso(paid), GraceUntil: null, Source: 'manual',
+      SquareSubscriptionID: null, SquareCustomerID: null, Notes: Status === 'paused' ? 'Away for the winter' : null,
+      CancelledAt: Status === 'cancelled' ? sqlTime(toUtc(new Date(today.getTime() - 5 * DAY))) : null,
+      CreatedBy: 'manager', CreatedAt: sqlTime(toUtc(starts)), UpdatedAt: sqlTime(toUtc(starts))
+    });
+  });
+
+  const eventByTitle = new Map(events.map(e => [e.Title, e]));
+  const periodStart = (pass, p, day) => {
+    if (p.AllowancePeriod === 'term') return pass.StartsOn;
+    let k = 0, start = new Date(`${pass.StartsOn}T00:00:00Z`);
+    while (iso(addMonths(new Date(`${pass.StartsOn}T00:00:00Z`), k + 1)) <= day) k++;
+    start = addMonths(start, k);
+    return iso(start);
+  };
+  const used = new Map();
+  const tickets = [], uses = [];
+  const past = shows.filter(sh => toUtc(sh.local) < now && toUtc(sh.local) > new Date(now.getTime() - 60 * DAY));
+  for (const show of past) {
+    if (!rand.chance(0.35)) continue;
+    const kind = show.item.type === 'Movie' ? 'movie' : 'event';
+    const event = eventByTitle.get(show.item.name);
+    if (!event) continue;
+    const day = iso(show.local);
+    const pass = rand.pick(passes);
+    const p = plans.find(x => x.ID === pass.PlanID);
+    if (!(p.Covers === 'both' || p.Covers === kind)) continue;
+    if (day < pass.StartsOn || day > pass.PaidThrough) continue;
+    const start = periodStart(pass, p, day);
+    const key = `${pass.ID}|${start}`;
+    const guest = p.GuestsAllowed && rand.chance(0.3) && (used.get(key) || 0) + 2 <= p.AllowanceCount;
+    if ((used.get(key) || 0) + (guest ? 2 : 1) > p.AllowanceCount) continue;
+    if (uses.some(u => u.MemberPassID === pass.ID && u.ShowingID === show.showingId)) continue;
+    if (p.DailyCap && uses.filter(u => u.MemberPassID === pass.ID && u.ShowDate === day && !u.Guest).length >= p.DailyCap) continue;
+    const at = new Date(toUtc(show.local).getTime() - rand.int(5, 25) * 60000);
+    for (const isGuest of guest ? [false, true] : [false]) {
+      const ID = firstTicketId + tickets.length + 1;
+      const [first, ...rest] = pass.HolderName.split(' ');
+      tickets.push({
+        ID, QRCode: `MEMBER-${rand.token()}`, CheckedIn: true, CreatedDate: sqlTime(at),
+        ExpirationDate: sqlTime(new Date(toUtc(show.local).getTime() + DAY)), LastEditedDate: sqlTime(at),
+        ProductMetadata: { memberPassId: pass.ID, planId: p.ID, planName: p.Name, guest: isGuest },
+        ProductDate: sqlTime(show.local), ProductName: show.item.name, ProductLocation: DEMO_VENUE.locationId,
+        ProductType: show.item.type, ProductDetails: showtimeLabel(show.local, show.item.room), ProductPrice: 0,
+        ProductID: show.item.productId, EmailAddress: pass.HolderEmail, FirstName: isGuest ? 'Guest of' : first,
+        LastName: isGuest ? pass.HolderName : rest.join(' '), PhoneNumber: pass.HolderPhone, Distributor: show.item.distributor,
+        ProductVenue: show.item.room, ProductSeatCode: isGuest ? 'Member guest' : 'Member', Status: 'valid',
+        CustomerID: pass.CustomerID, ShowingID: show.showingId, ReportedValue: 8
+      });
+      uses.push({
+        ID: uses.length + 1, MemberPassID: pass.ID, QRCodeProductID: ID, ShowingID: show.showingId, ShowDate: day, PeriodStart: start,
+        Guest: isGuest, Reserved: false, UserType: 'user', UserID: 3, UsedAt: sqlTime(at), VoidedAt: null, VoidedBy: null
+      });
+      used.set(key, (used.get(key) || 0) + 1);
+    }
+  }
+  return { plans, passes, uses, tickets };
+}
+
 // ---- SQL ----
 
 const JSON_COLUMNS = new Set(['OrderMetaData', 'ProductMetadata', 'PostContent']);   // jsonb
@@ -690,7 +790,7 @@ function literal(column, value) {
 export const RESET_TABLES = ['ExternalCatalogLink', 'Showing', 'TicketType', 'Event', 'NoTicketOrder',
   'QRCodeProductToOrder', 'QRCodeProduct', 'Order', 'Customer', 'SmsConsent', 'SmsOutboundLog',
   'MarketingSchedule', 'MarketingPost', 'MarketingEmailContact', 'SkeletonKeyUsage', 'SkeletonKey', 'Users',
-  'ApiIdempotency', 'ApiKey', 'PrivacyRequest', 'CheckInLog'];
+  'ApiIdempotency', 'ApiKey', 'PrivacyRequest', 'CheckInLog', 'PassUse', 'MemberPass', 'MembershipPlan'];
 const ID_COLUMN = { SkeletonKey: 'id', SkeletonKeyUsage: 'id' };
 
 /** Yields SQL statements (strings) that reset the venue and load the demo, in order; each stays under maxBytes. */

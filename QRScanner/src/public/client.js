@@ -119,6 +119,9 @@ document.addEventListener('DOMContentLoaded', function() {
     const sendSmsInput = document.getElementById('send-sms');
     const enforceCapacityInput = document.getElementById('enforce-capacity');
     const publicEventPagesInput = document.getElementById('public-event-pages');
+    const membershipsEnabledInput = document.getElementById('memberships-enabled');
+    const memberReportValueInput = document.getElementById('member-report-value');
+    const memberGraceDaysInput = document.getElementById('member-grace-days');
     const useFtpInput = document.getElementById('use-ftp');
     
     // FTP fields
@@ -851,6 +854,11 @@ document.addEventListener('DOMContentLoaded', function() {
         sendSmsInput.checked = config.SEND_SMS === 'true';
         enforceCapacityInput.checked = config.ENFORCE_CAPACITY === true || config.ENFORCE_CAPACITY === 'true';
         if (publicEventPagesInput) publicEventPagesInput.checked = config.PUBLIC_EVENT_PAGES === true || config.PUBLIC_EVENT_PAGES === 'true';
+        if (membershipsEnabledInput) {
+            membershipsEnabledInput.checked = config.MEMBERSHIPS_ENABLED === true || config.MEMBERSHIPS_ENABLED === 'true';
+            memberReportValueInput.value = config.MEMBER_REPORT_VALUE || '';
+            memberGraceDaysInput.value = config.MEMBER_GRACE_DAYS === undefined ? '' : config.MEMBER_GRACE_DAYS;
+        }
         useFtpInput.checked = config.USE_FTP === 'true';
         
         // Show/hide FTP settings based on checkbox
@@ -949,6 +957,11 @@ document.addEventListener('DOMContentLoaded', function() {
         config.SEND_SMS = sendSmsInput.checked ? 'true' : 'false';
         config.ENFORCE_CAPACITY = enforceCapacityInput.checked ? 'true' : 'false';
         if (publicEventPagesInput) config.PUBLIC_EVENT_PAGES = publicEventPagesInput.checked ? 'true' : 'false';
+        if (membershipsEnabledInput) {
+            config.MEMBERSHIPS_ENABLED = membershipsEnabledInput.checked ? 'true' : 'false';
+            config.MEMBER_REPORT_VALUE = memberReportValueInput.value.trim();
+            config.MEMBER_GRACE_DAYS = memberGraceDaysInput.value.trim() || '3';
+        }
         config.USE_FTP = useFtpInput.checked ? 'true' : 'false';
         
         // FTP settings
@@ -1223,6 +1236,14 @@ document.addEventListener('DOMContentLoaded', function() {
                         <span class="skeleton-key-detail-label">Event Name</span>
                         <span class="skeleton-key-detail-value">${key.eventName || 'Generic'}</span>
                     </div>
+                    ${key.holderName ? `<div class="skeleton-key-detail">
+                        <span class="skeleton-key-detail-label">Belongs To</span>
+                        <span class="skeleton-key-detail-value">${skEsc([key.holderName, key.holderEmail, key.holderPhone].filter(Boolean).join(' \u00b7 '))}</span>
+                    </div>` : ''}
+                    <div class="skeleton-key-detail">
+                        <span class="skeleton-key-detail-label">Max Uses in 10 Min</span>
+                        <span class="skeleton-key-detail-value">${key.maxUsesPer10Min || 5}</span>
+                    </div>
                     <div class="skeleton-key-detail">
                         <span class="skeleton-key-detail-label">Max Uses/Day</span>
                         <span class="skeleton-key-detail-value">${key.maxUsesPerDay || 'Unlimited'}</span>
@@ -1271,6 +1292,8 @@ document.addEventListener('DOMContentLoaded', function() {
         return classes[type] || 'bg-secondary';
     }
     
+    const skEsc = (t) => String(t == null ? '' : t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
     function formatKeyType(type) {
         const types = {
             'comp': 'Comp Pass',
@@ -1333,7 +1356,11 @@ document.addEventListener('DOMContentLoaded', function() {
             maxUsesPerDay: maxUses ? parseInt(maxUses) : null,
             maxTotalUses: maxTotalUses ? parseInt(maxTotalUses) : null,
             expiresAt: expiresAt || null,
-            isActive
+            isActive,
+            holderName: document.getElementById('sk-holder-name').value.trim() || null,
+            holderEmail: document.getElementById('sk-holder-email').value.trim() || null,
+            holderPhone: document.getElementById('sk-holder-phone').value.trim() || null,
+            maxUsesPer10Min: document.getElementById('sk-max-10min').value.trim() ? parseInt(document.getElementById('sk-max-10min').value.trim()) : null
         };
         
         try {
@@ -1347,7 +1374,9 @@ document.addEventListener('DOMContentLoaded', function() {
             });
             
             if (!response.ok) {
-                throw new Error('Failed to create skeleton key');
+                let reason = '';
+                try { reason = (await response.json()).message || ''; } catch (e) { /* no body */ }
+                throw new Error(reason || 'Failed to create skeleton key');
             }
             
             // Clear form
@@ -1359,6 +1388,7 @@ document.addEventListener('DOMContentLoaded', function() {
             document.getElementById('sk-max-total-uses').value = '';
             document.getElementById('sk-expires-at').value = '';
             document.getElementById('sk-is-active').checked = true;
+            for (const id of ['sk-holder-name', 'sk-holder-email', 'sk-holder-phone', 'sk-max-10min']) document.getElementById(id).value = '';
             
             // Reload keys
             await loadSkeletonKeys();

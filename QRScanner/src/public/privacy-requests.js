@@ -22,7 +22,8 @@ document.addEventListener('DOMContentLoaded', function () {
         orders: ['order', 'orders'], tickets: ['ticket', 'tickets'], customers: ['customer record', 'customer records'],
         consents: ['text-message consent record (kept as proof)', 'text-message consent records (kept as proof)'],
         texts: ['text sent', 'texts sent'], emailContacts: ['email list entry', 'email list entries'],
-        apiReplays: ['stored API response', 'stored API responses']
+        apiReplays: ['stored API response', 'stored API responses'],
+        memberPasses: ['membership', 'memberships'], keyHolders: ['skeleton key in their name', 'skeleton keys in their name']
     };
     const countLabel = (key, count) => `${count} ${(COUNT_LABELS[key] || [key, key])[count === 1 ? 0 : 1]}`;
     const TYPE_LABELS = { export: 'Download', redact: 'Erasure' };

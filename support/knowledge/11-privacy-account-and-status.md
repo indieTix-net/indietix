@@ -14,7 +14,7 @@ When someone asks a venue what it holds about them, or asks to be erased:
 4. Note how you confirmed it's them and the date the request came in.
 5. Choose **Download Their Data** to give them a copy, or **Erase Their Details** to remove their name, email and phone everywhere.
 
-Erasing keeps the sales themselves, so reports stay correct and their tickets keep working. Every request is kept in the **Request Log**, without their email or phone.
+Erasing keeps the sales themselves, so reports stay correct and their tickets keep working. A membership in their name keeps working too, with their details removed; end it on the Memberships page if they've left. Every request is kept in the **Request Log**, without their email or phone.
 
 A ticket buyer with a privacy request should contact the venue that sold the ticket. Privacy questions about IndieTix itself are answered personally by IndieTix.
 

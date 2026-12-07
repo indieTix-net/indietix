@@ -21,6 +21,7 @@
 | FTP Settings | Where nightly box-office reports are delivered |
 | Communication Settings | Text-message tickets on or off (once texting is approved) |
 | Terms & Privacy Pages | The venue's legal details for its own terms and privacy pages |
+| Memberships | Turn member passes on, their value in box office reports, grace days after a missed payment ([Memberships](14-memberships.md)) |
 | Skeleton Keys | Reusable QR codes for comps, re-entry and staff |
 | API Keys | Keys for partners and kiosks using IndieTix's public API |
 

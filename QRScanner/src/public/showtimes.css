@@ -125,3 +125,9 @@
         padding: 18px 16px;
     }
 }
+
+/* ---- MEMBERSHIPS: per-event pass settings (showtimes.js saveMemberSettings) ---- */
+.member-settings { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin-top: 6px; }
+.member-settings .form-check { flex: 1 1 100%; }
+.member-value-label { display: flex; flex-direction: column; font-size: 0.9em; gap: 4px; }
+.member-value-label input { max-width: 180px; }

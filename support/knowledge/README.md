@@ -24,5 +24,6 @@ Pages appear in file-name order. Each starts with one `#` title; `##` headings b
 | `11-privacy-account-and-status.md` | Privacy requests, closing an account, the status page, security reports |
 | `12-troubleshooting.md` | Common problems and fixes |
 | `13-for-ticket-buyers.md` | Answers for people who bought a ticket |
+| `14-memberships.md` | Plans, member passes, admitting members at the door, report values |
 
 Not covered on purpose, so drafts say a person will follow up: pricing and billing, refunds of IndieTix fees, contracts and legal terms, anything about a specific venue's data, and security reports (those go to SECURITY.md's process).

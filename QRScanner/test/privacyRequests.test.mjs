@@ -66,7 +66,7 @@ test('POST /api/privacy/search: finds everything about the person by email or ph
   for (const body of [{ email: 'JANE@example.com' }, { phone: '785.555.1234' }]) {
     const { status, json } = await post('/api/privacy/search', body);
     assert.equal(status, 200);
-    assert.deepEqual(json.counts, { orders: 1, tickets: 2, customers: 1, consents: 1, texts: 1, emailContacts: body.email ? 1 : 0, apiReplays: body.email ? 1 : 0 });
+    assert.deepEqual(json.counts, { orders: 1, tickets: 2, customers: 1, consents: 1, texts: 1, emailContacts: body.email ? 1 : 0, apiReplays: body.email ? 1 : 0, memberPasses: 0, keyHolders: 0 });
     assert.equal(json.orders[0].orderId, 'SQ-ORDER-1');
     assert.equal(json.textConsent[0].status, 'active');
   }
@@ -170,4 +170,25 @@ test('privacy routes are for the main venue login only', async () => {
     assert.equal((await post(path, { email: 'jane@example.com' }, null)).status, 401, path);
   }
   assert.equal((await q(`SELECT "FirstName" FROM "Order" WHERE "ID" = $1`, [ids.order])).rows[0].FirstName, 'Jane');
+});
+
+test('privacy requests cover member passes and skeleton keys in the person\'s name: found, exported without the pass code, redacted', async () => {
+  await q(`DELETE FROM "MemberPass"`);
+  await q(`DELETE FROM "SkeletonKey"`);
+  await q(`INSERT INTO "MemberPass" ("PlanID", "HolderName", "HolderEmail", "HolderPhone", "QRCode", "StartsOn", "PaidThrough", "Notes")
+           VALUES (1, 'Jane Doe', 'jane@example.com', '+17855551234', 'MP-secret-jane', '2026-12-01', '2026-12-31', 'birthday gift'),
+                  (1, 'Sam Smith', 'sam@example.com', '+17855559999', 'MP-secret-sam', '2026-12-01', '2026-12-31', NULL)`);
+  await q(`INSERT INTO "SkeletonKey" ("qrCode", "keyType", "description", "holderName", "holderEmail") VALUES ('STAFF-JANE', 'staff', 'Staff', 'Jane Doe', 'jane@example.com')`);
+  const found = await post('/api/privacy/search', { phone: '785-555-1234' });
+  assert.equal(found.json.counts.memberPasses, 1);
+  const exported = await post('/api/privacy/export', { email: 'jane@example.com', ...VERIFY });
+  assert.equal(exported.json.data.memberships[0].HolderName, 'Jane Doe');
+  assert.equal(exported.json.data.memberships[0].QRCode, undefined, 'the pass code is a credential, never exported');
+  assert.equal(exported.json.data.passesInTheirName.length, 1);
+  const redacted = await post('/api/privacy/redact', { email: 'jane@example.com', phone: '7855551234', ...VERIFY, confirm: true });
+  assert.equal(redacted.status, 200);
+  const passes = (await q(`SELECT "HolderName", "HolderEmail", "HolderPhone", "Notes", "QRCode" FROM "MemberPass" ORDER BY "ID"`)).rows;
+  assert.deepEqual(passes[0], { HolderName: 'Redacted', HolderEmail: null, HolderPhone: null, Notes: null, QRCode: 'MP-secret-jane' });
+  assert.equal(passes[1].HolderName, 'Sam Smith');
+  assert.equal((await q(`SELECT "holderName" FROM "SkeletonKey"`)).rows[0].holderName, 'Redacted');
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { setupTestDatabase, teardownTestDatabase } from 'test-db-harness';
-import { createDatabaseObjects, insertClientRecord } from '../src/index.js';
+import { createDatabaseObjects, insertClientRecord, MEMBERSHIP_SCHEMA_SQL } from '../src/index.js';
 
 const { Client } = pg;
 const DB_NAME = 'migrations_test';
@@ -144,4 +144,28 @@ test('migrations.sql: a venue that already has the settings keeps them, even bla
   const cfg = await config();
   assert.equal(cfg.SALES_TAX_RATE, '');
   assert.deepEqual(cfg.SCREEN_NUMBERS, { studio: '4' });
+});
+
+test('migrations.sql: the 2026-12-06 membership block is the same SQL new venues get', () => {
+  assert.ok(MIGRATIONS.includes(MEMBERSHIP_SCHEMA_SQL.trim()), 'migrations.sql must contain MEMBERSHIP_SCHEMA_SQL exactly');
+});
+
+test('bdor_for_date: a member admission reports its ReportedValue; every other ticket reports its price as before', async () => {
+  await client.query(MIGRATIONS);
+  const date = '2026-12-12';
+  await client.query(`DELETE FROM "QRCodeProduct" WHERE "ProductDate"::date = $1`, [date]);
+  await insertMovieTicket('RV-PAID', 'Main Auditorium', 'valid', date);
+  const paidOnly = await reportFigures(date);
+  await client.query(`
+    INSERT INTO "QRCodeProduct" ("QRCode", "ProductName", "ProductDate", "ExpirationDate", "ProductLocation",
+                                 "ProductDetails", "ProductID", "ProductPrice", "ReportedValue", "ProductType", "Status", "ProductVenue", "ProductSeatCode")
+    VALUES ('RV-MEMBER', 'Test Film', $1, $1::timestamp + interval '1 day', 'Main', 'details', 'PID1', 0, 8.00, 'Movie', 'valid', 'Main Auditorium', 'Member'),
+           ('RV-MEMBER-VOID', 'Test Film', $1, $1::timestamp + interval '1 day', 'Main', 'details', 'PID1', 0, 8.00, 'Movie', 'cancelled', 'Main Auditorium', 'Member'),
+           ('RV-FREE', 'Test Film', $1, $1::timestamp + interval '1 day', 'Main', 'details', 'PID1', 0, NULL, 'Movie', 'valid', 'Main Auditorium', 'Member')`,
+    [`${date} 19:30:00`]);
+  const { rows } = await client.query(`SELECT "Ticket Type", "Gross", "Sold" FROM bdor_for_date($1) ORDER BY "Ticket Type", "Gross"`, [date]);
+  const member = rows.filter(r => r['Ticket Type'] === 'Member').map(r => [Number(r.Gross), r.Sold]);
+  assert.deepEqual(member.sort(), [[0, 0], [0, 0], [8, 1]].sort(), 'valid member = reported value and sold; cancelled and no-value = 0');
+  await client.query(`DELETE FROM "QRCodeProduct" WHERE "QRCode" LIKE 'RV-MEMBER%' OR "QRCode" = 'RV-FREE'`);
+  assert.deepEqual(await reportFigures(date), paidOnly, 'paid tickets unchanged');
 });
