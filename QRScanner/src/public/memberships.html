@@ -40,6 +40,9 @@
                             <select class="form-select form-select-sm" id="plan-period"><option value="day">Day</option><option value="week">Week</option><option value="month" selected>Month</option><option value="year">Year</option><option value="term">Whole membership</option></select></div>
                         <div class="col-6 col-md-3"><label class="form-label" for="plan-cap">Daily limit</label><input type="number" min="1" class="form-control form-control-sm" id="plan-cap" placeholder="None"></div>
                         <div class="col-6 col-md-3"><label class="form-label" for="plan-term">Term (months)</label><input type="number" min="1" class="form-control form-control-sm" id="plan-term" placeholder="Month to month"></div>
+                        <div class="col-12"><label class="form-label" for="plan-square">Billed by Square subscription plan</label>
+                            <select class="form-select form-select-sm" id="plan-square"><option value="">None (members added by hand)</option></select>
+                            <div class="form-text" id="plan-square-note">Members who buy this Square subscription get a pass automatically, within 15 minutes.</div></div>
                         <div class="col-12"><label class="form-label" for="plan-description">Description</label><input class="form-control form-control-sm" id="plan-description" maxlength="2000" placeholder="Optional, for your staff"></div>
                         <div class="col-12">
                             <label class="form-check-label me-3"><input type="checkbox" class="form-check-input" id="plan-guests"> Member can bring a guest (uses one of their admissions; the guest comes in with them)</label>
@@ -66,6 +69,7 @@
                         <option value="paused">Paused</option><option value="cancelled">Cancelled</option><option value="ended">Ended</option>
                     </select>
                     <button type="button" class="btn btn-sm btn-success" id="ms-add-pass">Add member</button>
+                    <button type="button" class="btn btn-sm btn-outline-primary" id="ms-sync">Sync now from Square</button>
                 </div>
 
                 <form id="ms-pass-form" class="ms-form" hidden>

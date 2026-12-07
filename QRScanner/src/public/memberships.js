@@ -60,6 +60,7 @@
         if (p.dailyCap) bits.push(`at most ${p.dailyCap} a day`);
         if (p.guestsAllowed) bits.push('guest allowed');
         if (p.termMonths) bits.push(`${p.termMonths}-month term`);
+        if (p.squarePlanId) bits.push('billed by Square');
         return bits.join(' · ');
     }
 
@@ -95,6 +96,31 @@
         }
     }
 
+    // ---- Square subscription plans (MEMBERSHIP SQUARE SYNC) ----
+    let squarePlans = null;
+    async function loadSquarePlans(selected) {
+        const select = $('plan-square');
+        if (squarePlans === null) {
+            try {
+                const data = await api('GET', '/api/memberships/square-plans');
+                squarePlans = data.plans;
+                $('plan-square-note').textContent = data.problem || 'Members who buy this Square subscription get a pass automatically, within 15 minutes.';
+            } catch (error) { squarePlans = []; $('plan-square-note').textContent = error.message; }
+        }
+        select.innerHTML = '<option value="">None (members added by hand)</option>';
+        for (const sp of squarePlans) {
+            const o = el('option', null, `${sp.name}${sp.variations.length ? ` (${sp.variations.map((v) => v.name).join(', ')})` : ''}`);
+            o.value = sp.id;
+            select.appendChild(o);
+        }
+        if (selected && !squarePlans.some((sp) => sp.id === selected)) {
+            const o = el('option', null, `${selected} (not found in Square)`);
+            o.value = selected;
+            select.appendChild(o);
+        }
+        select.value = selected || '';
+    }
+
     function openPlanForm(p) {
         $('ms-plan-form').hidden = false;
         $('ms-plan-form-title').textContent = p ? `Edit ${p.name}` : 'Add plan';
@@ -108,6 +134,7 @@
         $('plan-description').value = p ? p.description : '';
         $('plan-guests').checked = p ? p.guestsAllowed : false;
         $('plan-active').checked = p ? p.active : true;
+        loadSquarePlans(p ? p.squarePlanId : null);
         $('plan-name').focus();
     }
 
@@ -120,7 +147,8 @@
             name: $('plan-name').value.trim(), covers: $('plan-covers').value,
             allowanceCount: intOrBlank($('plan-count').value), allowancePeriod: $('plan-period').value,
             dailyCap: intOrBlank($('plan-cap').value), termMonths: intOrBlank($('plan-term').value),
-            description: $('plan-description').value.trim(), guestsAllowed: $('plan-guests').checked, active: $('plan-active').checked
+            description: $('plan-description').value.trim(), guestsAllowed: $('plan-guests').checked, active: $('plan-active').checked,
+            squarePlanId: $('plan-square').value || null
         };
         if (!body.name) return UIDialogs.fieldError($('plan-name'), 'Give the plan a name');
         try {
@@ -164,6 +192,16 @@
     $('ms-filter-status').addEventListener('change', () => { page = 1; loadPasses().catch(fail); });
     $('ms-prev').addEventListener('click', () => { page -= 1; loadPasses().catch(fail); });
     $('ms-next').addEventListener('click', () => { page += 1; loadPasses().catch(fail); });
+
+    $('ms-sync').addEventListener('click', async (e) => {
+        e.target.disabled = true;
+        try {
+            const r = await api('POST', '/api/memberships/sync');
+            const words = r.skipped ? r.skipped : `${r.created} new, ${r.updated} updated, ${r.unchanged} unchanged`;
+            await UIDialogs.showMessage({ type: 'success', title: 'Synced with Square', message: `Members from Square subscriptions: ${words}.` });
+            await Promise.all([loadPasses(), loadPlans()]);
+        } catch (error) { fail(error); } finally { e.target.disabled = false; }
+    });
 
     $('ms-add-pass').addEventListener('click', () => {
         if (!plans.some((p) => p.active)) return UIDialogs.showMessage({ type: 'info', title: 'Add a plan first', message: 'A member needs a plan. Add one under Plans.' });
@@ -244,14 +282,21 @@
         form.querySelector('#d-start').value = pass.startsOn;
         form.querySelector('#d-paid').value = pass.paidThrough;
         form.querySelector('#d-notes').value = pass.notes;
+        const squareBilled = pass.source === 'square';
+        if (squareBilled) {
+            for (const id of ['#d-status', '#d-start', '#d-paid']) form.querySelector(id).disabled = true;
+            fields.insertBefore(el('p', 'text-muted', 'Billed through Square: pause, cancel or change it in Square, and IndieTix follows within 15 minutes (or use Sync now).'), form);
+        }
         form.addEventListener('submit', async (e) => {
             e.preventDefault();
             try {
-                await api('PUT', `/api/memberships/passes/${pass.id}`, {
-                    holderName: form.querySelector('#d-name').value.trim(), status: status.value,
+                const body = {
+                    holderName: form.querySelector('#d-name').value.trim(),
                     holderEmail: form.querySelector('#d-email').value.trim(), holderPhone: form.querySelector('#d-phone').value.trim(),
-                    startsOn: form.querySelector('#d-start').value, paidThrough: form.querySelector('#d-paid').value, notes: form.querySelector('#d-notes').value.trim()
-                });
+                    notes: form.querySelector('#d-notes').value.trim()
+                };
+                if (!squareBilled) Object.assign(body, { status: status.value, startsOn: form.querySelector('#d-start').value, paidThrough: form.querySelector('#d-paid').value });
+                await api('PUT', `/api/memberships/passes/${pass.id}`, body);
                 await loadPasses();
                 await openPass(pass.id);
             } catch (error) { fail(error); }
