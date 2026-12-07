@@ -84,7 +84,17 @@ test('renewals, a declined card, cancelling and pausing in Square all reach the 
   await sync();
   [p] = await passes();
   assert.deepEqual([p.Status, p.PaidThrough], ['active', '2027-01-31'], 'paid: extended');
-  subs[0] = { ...subs[0], status: 'CANCELED' };
+  // Cancelling in Square: still ACTIVE until the paid period ends, with a canceled_date.
+  subs[0] = { ...subs[0], canceled_date: '2027-02-01' };
+  await sync();
+  [p] = await passes();
+  assert.deepEqual([p.Status, p.PaidThrough], ['cancelled', '2027-01-31'], 'cancelled now, works to the paid-through date');
+  assert.ok(p.CancelledAt);
+  subs[0] = { ...subs[0], canceled_date: undefined };
+  await sync();
+  [p] = await passes();
+  assert.deepEqual([p.Status, p.CancelledAt], ['active', null], 'cancel undone in Square');
+  subs[0] = { ...subs[0], status: 'CANCELED', canceled_date: '2027-02-01' };
   await sync();
   [p] = await passes();
   assert.equal(p.Status, 'cancelled');
