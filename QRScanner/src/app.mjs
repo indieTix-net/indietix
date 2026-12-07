@@ -6565,6 +6565,7 @@ You are writing PostgreSQL for the ticketing database of ${venueName}${address},
 - ProductType: 'Movie' (cinema), 'Live' (anything with a live performer: concerts, speakers, podcasts, fundraisers) and occasionally 'repertory'. A few old rows hold other text; ignore them unless asked.
 - ProductName is the film or event title, e.g. "The Godfather (1972)", "Trivia Night".
 - ProductSeatCode is the ticket TYPE (e.g. 'Adult', 'Senior', 'Child', 'Regular'), not a seat.
+- Ticket types 'Member' and 'Member guest' are member-pass admissions: "ProductPrice" 0 (no money taken at the door), "ReportedValue" = the amount reported to distributors. Leave them out of revenue; count them for attendance.
 ${roomsLine}
 - ProductLocation is a Square location ID, not a room. Don't use it for rooms.
 - Distributor is the film's distributor (e.g. 'A24', 'Focus Features').
@@ -6597,6 +6598,9 @@ ${roomsLine}
 "MarketingPost": "ID", "SquareItemID", "Channel" ('email', 'facebook', 'instagram', 'tiktok'), "PostType", "ScheduledFor", "Status", "CreatedDate"
 "MarketingSchedule": "ID", "SquareItemID", "Channel", "Enabled"
 "MarketingEmailContact" (email list): "ID", "Email", "Status", "CreatedDate"
+
+"MembershipPlan" (membership plans): "ID", "Name", "Covers" ('movie', 'event', 'both'), "AllowanceCount", "AllowancePeriod" ('day', 'week', 'month', 'year', 'term'), "GuestsAllowed", "Active"
+"PassUse" (one row per member admission): "ID", "MemberPassID" (one member), "QRCodeProductID" -> "QRCodeProduct"."ID", "ShowingID", "ShowDate", "Guest", "UsedAt" (UTC), "VoidedAt" (undone when set; leave those out). Members are counted by distinct "MemberPassID"; member names are not available here.
 
 **JOIN PATTERN:**
 FROM "Order" o

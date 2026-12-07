@@ -35,6 +35,8 @@ Cinemas that report to film-industry services (for example comScore/Rentrak) can
 
 If a delivery fails, the venue's contact email gets an alert saying what failed.
 
+Member admissions ([Memberships](14-memberships.md)) are reported as the ticket type **Member** (and **Member guest**) at the member admission value from Client Settings, or the show's own value from the Showtimes page. Blank reports them at 0, which leaves them out of the sold count.
+
 ## Box Office Reports (download the files yourself)
 
 Some distributors don't get the nightly files automatically and ask the venue to send them. **Box Office Reports** downloads them for any date or range. You need edit permission (staff limited to some events can't use it, since the files cover every show).

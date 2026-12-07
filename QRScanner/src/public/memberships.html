@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Memberships</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="client.css">
+    <link rel="stylesheet" href="memberships.css">
+    <link rel="stylesheet" href="oxblood-theme.css">
+</head>
+<body>
+<div class="page-wrapper">
+    <div class="container">
+        <div id="header-container">
+            <!-- Header will be injected here -->
+        </div>
+
+        <div class="client-form-container">
+            <div id="ms-off" class="alert alert-warning" hidden>Memberships are turned off, so member passes won't work at the door. The main login can turn them on in Client Settings, under Memberships.</div>
+
+            <div class="form-section">
+                <div class="section-header">
+                    <h4>Plans</h4>
+                    <p class="text-muted">What each kind of membership covers and how many admissions it gives. Admissions don't carry over to the next period. A change applies from the next scan.</p>
+                </div>
+                <div id="ms-plans" class="ms-list" aria-live="polite"></div>
+                <button type="button" class="btn btn-sm btn-success" id="ms-add-plan">Add plan</button>
+
+                <form id="ms-plan-form" class="ms-form" hidden>
+                    <h5 id="ms-plan-form-title">Add plan</h5>
+                    <input type="hidden" id="plan-id">
+                    <div class="row g-2">
+                        <div class="col-md-6"><label class="form-label" for="plan-name">Name</label><input class="form-control form-control-sm" id="plan-name" maxlength="100" placeholder="e.g. Movie Club"></div>
+                        <div class="col-md-6"><label class="form-label" for="plan-covers">Covers</label>
+                            <select class="form-select form-select-sm" id="plan-covers"><option value="movie">Movies</option><option value="event">Events</option><option value="both">Movies and events</option></select></div>
+                        <div class="col-6 col-md-3"><label class="form-label" for="plan-count">Admissions</label><input type="number" min="1" class="form-control form-control-sm" id="plan-count" value="2"></div>
+                        <div class="col-6 col-md-3"><label class="form-label" for="plan-period">Per</label>
+                            <select class="form-select form-select-sm" id="plan-period"><option value="day">Day</option><option value="week">Week</option><option value="month" selected>Month</option><option value="year">Year</option><option value="term">Whole membership</option></select></div>
+                        <div class="col-6 col-md-3"><label class="form-label" for="plan-cap">Daily limit</label><input type="number" min="1" class="form-control form-control-sm" id="plan-cap" placeholder="None"></div>
+                        <div class="col-6 col-md-3"><label class="form-label" for="plan-term">Term (months)</label><input type="number" min="1" class="form-control form-control-sm" id="plan-term" placeholder="Month to month"></div>
+                        <div class="col-12"><label class="form-label" for="plan-description">Description</label><input class="form-control form-control-sm" id="plan-description" maxlength="2000" placeholder="Optional, for your staff"></div>
+                        <div class="col-12">
+                            <label class="form-check-label me-3"><input type="checkbox" class="form-check-input" id="plan-guests"> Member can bring a guest (uses one of their admissions; the guest comes in with them)</label>
+                            <label class="form-check-label"><input type="checkbox" class="form-check-input" id="plan-active" checked> Active</label>
+                        </div>
+                    </div>
+                    <div class="ms-form-buttons">
+                        <button type="submit" class="btn btn-sm btn-primary">Save plan</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" id="ms-plan-cancel">Cancel</button>
+                    </div>
+                </form>
+            </div>
+
+            <div class="form-section">
+                <div class="section-header">
+                    <h4>Members</h4>
+                    <p class="text-muted">Each member has one pass QR code. Scanned at the door, it shows their name and admissions left, and each admission becomes a $0 Member ticket on that show.</p>
+                </div>
+                <div class="ms-toolbar">
+                    <input type="search" class="form-control form-control-sm" id="ms-search" placeholder="Search name, email or phone">
+                    <select class="form-select form-select-sm" id="ms-filter-plan"><option value="">All plans</option></select>
+                    <select class="form-select form-select-sm" id="ms-filter-status">
+                        <option value="">Any status</option><option value="active">Active</option><option value="past_due">Payment overdue</option>
+                        <option value="paused">Paused</option><option value="cancelled">Cancelled</option><option value="ended">Ended</option>
+                    </select>
+                    <button type="button" class="btn btn-sm btn-success" id="ms-add-pass">Add member</button>
+                </div>
+
+                <form id="ms-pass-form" class="ms-form" hidden>
+                    <h5>Add member</h5>
+                    <div class="row g-2">
+                        <div class="col-md-6"><label class="form-label" for="pass-plan">Plan</label><select class="form-select form-select-sm" id="pass-plan"></select></div>
+                        <div class="col-md-6"><label class="form-label" for="pass-name">Name</label><input class="form-control form-control-sm" id="pass-name" maxlength="200"></div>
+                        <div class="col-md-6"><label class="form-label" for="pass-email">Email</label><input type="email" class="form-control form-control-sm" id="pass-email"></div>
+                        <div class="col-md-6"><label class="form-label" for="pass-phone">Phone</label><input type="tel" class="form-control form-control-sm" id="pass-phone"></div>
+                        <div class="col-6"><label class="form-label" for="pass-start">Starts</label><input type="date" class="form-control form-control-sm" id="pass-start"></div>
+                        <div class="col-6"><label class="form-label" for="pass-paid">Paid through</label><input type="date" class="form-control form-control-sm" id="pass-paid"></div>
+                        <div class="col-12"><label class="form-label" for="pass-notes">Notes</label><input class="form-control form-control-sm" id="pass-notes" maxlength="2000" placeholder="Optional, e.g. comp membership"></div>
+                    </div>
+                    <div class="ms-form-buttons">
+                        <button type="submit" class="btn btn-sm btn-primary">Add member</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" id="ms-pass-cancel">Cancel</button>
+                    </div>
+                </form>
+
+                <div id="ms-passes" class="ms-list" aria-live="polite"></div>
+                <div class="ms-pager">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="ms-prev">Previous</button>
+                    <span id="ms-page-info"></span>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="ms-next">Next</button>
+                </div>
+            </div>
+
+            <div class="form-section" id="ms-detail" hidden></div>
+        </div>
+
+        <div class="footer" style="text-align: center;">
+            <!-- Logout button will be added here by JavaScript -->
+        </div>
+    </div>
+</div>
+
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script src="ui-dialogs.js"></script>
+<script src="auth-helper.js"></script>
+<script src="memberships.js"></script>
+<script src="header-loader.js"></script>
+<script>
+    document.addEventListener('DOMContentLoaded', function() {
+        HeaderLoader.initializeHeader('header-container');
+    });
+</script>
+</body>
+</html>

@@ -9,6 +9,8 @@
 //       fingerprint), opt-in link token cleared, and personal fields inside
 //       Square's stored order/line-item JSON replaced (scrubPersonalJson).
 //   "SmsOutboundLog"  phone -> fingerprint, message preview cleared.
+//   "MemberPass", "SkeletonKey"  holder name -> "Redacted", email/phone
+//       (and a pass's notes) cleared; the pass itself keeps working.
 //   "MarketingEmailContact"  email -> a unique placeholder, unsubscribed.
 //   "ApiIdempotency"  replayed API responses mentioning them are deleted
 //       (a cache, not a record).
@@ -115,7 +117,18 @@ export async function findSubjectRecords(db, subject) {
      WHERE ($1::text IS NOT NULL AND lower("ResponseBody"::text) LIKE '%' || $1 || '%')
         OR ($2::text IS NOT NULL AND "ResponseBody"::text LIKE '%' || $2 || '%')`, [email, e164])).rows;
 
-  return { orders, tickets, customers, consents, texts, emailContacts, apiReplays };
+  // MEMBERSHIPS: member passes and skeleton keys that name the person.
+  // A venue database without those tables/columns yet has none.
+  const optional = async (sql, params) => {
+    try { return (await db.query(sql, params)).rows; } catch (error) { if (error.code === '42P01' || error.code === '42703') return []; throw error; }
+  };
+  const memberPasses = await optional(
+    `SELECT * FROM "MemberPass" WHERE ${emailCol('"HolderEmail"')} OR ${phoneCol('"HolderPhone"')} OR "CustomerID" = ANY($3::int[]) ORDER BY "ID"`,
+    [email, last10, customers.map(c => c.ID)]);
+  const keyHolders = await optional(
+    `SELECT * FROM "SkeletonKey" WHERE ${emailCol('"holderEmail"')} OR ${phoneCol('"holderPhone"')} ORDER BY "id"`, [email, last10]);
+
+  return { orders, tickets, customers, consents, texts, emailContacts, apiReplays, memberPasses, keyHolders };
 }
 
 export function summarizeRecords(records) {
@@ -147,7 +160,9 @@ export function exportRecords(records) {
     customers: records.customers,
     textConsents: records.consents,
     textsSent: records.texts,
-    emailList: strip(records.emailContacts, ['UnsubscribeToken'])
+    emailList: strip(records.emailContacts, ['UnsubscribeToken']),
+    memberships: strip(records.memberPasses || [], ['QRCode']),
+    passesInTheirName: (records.keyHolders || []).map(k => ({ description: k.description, keyType: k.keyType, holderName: k.holderName, holderEmail: k.holderEmail, holderPhone: k.holderPhone, createdAt: k.createdAt }))
   };
 }
 
@@ -191,6 +206,14 @@ export async function redactRecords(db, clientId, subject, records) {
     await db.query(
       `UPDATE "MarketingEmailContact" SET "Email" = $1, "Status" = 'unsubscribed' WHERE "ID" = $2`,
       [`redacted-${fingerprint(clientId, contact.Email.toLowerCase()).slice(0, 16)}@redacted.invalid`, contact.ID]);
+  }
+  // Member passes keep working (and their admissions stay counted); only
+  // who they belong to is removed. Staff can end a pass separately.
+  for (const pass of records.memberPasses || []) {
+    await db.query(`UPDATE "MemberPass" SET "HolderName" = $1, "HolderEmail" = NULL, "HolderPhone" = NULL, "Notes" = NULL, "UpdatedAt" = CURRENT_TIMESTAMP WHERE "ID" = $2`, [REDACTED_NAME, pass.ID]);
+  }
+  for (const key of records.keyHolders || []) {
+    await db.query(`UPDATE "SkeletonKey" SET "holderName" = $1, "holderEmail" = NULL, "holderPhone" = NULL WHERE "id" = $2`, [REDACTED_NAME, key.id]);
   }
   for (const replay of records.apiReplays) {
     await db.query(`DELETE FROM "ApiIdempotency" WHERE "ApiKeyID" = $1 AND "IdempotencyKey" = $2`, [replay.ApiKeyID, replay.IdempotencyKey]);

@@ -28,6 +28,7 @@
         '/order.html':             { perms: ['view', 'edit'] },
         '/reports.html':           { perms: ['view', 'edit'] },
         '/box-office-reports.html': { perms: ['edit'] },
+        '/memberships.html':       { perms: ['edit'] },
         '/insights.html':          { perms: ['admin'] },
         '/getMovieInfo.html':      { perms: ['edit'] },
         '/getEventInfo.html':      { perms: ['edit'] },
@@ -53,7 +54,8 @@
             { href: '/dashboard.html',        label: 'Today\u2019s Dashboard',         perms: ['view', 'edit', 'checkIn'] },
             { href: '/',                      label: 'Ticket Scanner',                perms: ['view', 'edit', 'checkIn'] },
             { href: '/products.html',         label: 'Manual Checkin / List Tickets', perms: ['view', 'edit', 'checkIn'] },
-            { href: '/order.html',            label: 'List Orders',                   perms: ['view', 'edit'] }
+            { href: '/order.html',            label: 'List Orders',                   perms: ['view', 'edit'] },
+            { href: '/memberships.html',      label: 'Memberships',                   perms: ['edit'] }
         ] },
         { id: 'reporting', label: 'Reporting', items: [
             { href: '/reports.html',          label: 'Event Report',                  perms: ['view', 'edit'] },
@@ -698,6 +700,7 @@
             '/marketing.html': 'Marketing Schedule',
             '/marketing-posts.html': 'Marketing Posts',
             '/box-office-reports.html': 'Box Office Reports',
+            '/memberships.html': 'Memberships',
             '/email-list.html': 'Email List',
             '/privacy-requests.html': 'Privacy Requests'
         };

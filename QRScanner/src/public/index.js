@@ -117,6 +117,113 @@ document.addEventListener('DOMContentLoaded', function() {
     actionContainer.appendChild(group);
   };
   // ---- END CHECK-IN DETAILS AND SHOWTIME WARNING ----
+
+  // ---- MEMBER PASSES ----
+  // A member pass (MP-...) never checks in on the scan alone: the scanner
+  // shows the member's name (so a shared screenshot is easy to spot), the
+  // admissions left, and a button per showing near now. "Admit" (or
+  // "Admit + guest") makes the $0 Member ticket(s); showings the pass
+  // can't be used for are listed with the reason.
+  const isMemberPass = (code) => typeof code === 'string' && code.startsWith('MP-');
+  const memberLine = (m) => [m.name, m.planName, m.remaining !== undefined ? `${m.remaining} left` : ''].filter(Boolean).join(' \u00b7 ');
+  const resetReader = () => {
+    const readerElement = document.getElementById('reader');
+    if (readerElement) readerElement.style.border = '2px solid #ddd';
+  };
+  const showMemberResult = (data, { auto }) => {
+    const ok = data.returnStatus === 'successful_member_checkin';
+    const already = data.returnStatus === 'member_already_admitted';
+    let text;
+    if (ok) text = `Member admitted${data.guest ? ' with a guest' : ''}: ${data.member.name} \u00b7 ${ticketLine(data)}${data.member.remaining !== undefined ? ` \u00b7 ${data.member.remaining} left` : ''}`;
+    else if (already) text = `Already admitted ${checkedInByText({ checkedInAt: data.admittedAt })}: ${data.member.name} \u00b7 ${ticketLine(data)} (nothing used)`;
+    else text = `${data.member && data.member.name ? data.member.name + ': ' : ''}${data.message || 'Member pass not accepted'}`;
+    const kind = ok ? 'success' : already ? 'warning' : 'error';
+    if (ok) playSuccessSound(); else if (already) playWarningSound(); else playErrorSound();
+    if (auto) {
+      const color = ok ? '#28a745' : already ? '#f0ad4e' : '#dc3545';
+      resultContainer.innerHTML = `<span style="color: ${color}; font-weight: bold;">[${getTimestamp()}] ${ok ? '\u2713' : already ? '!' : '\u2717'} ${esc(text)}</span>`;
+      scanningPaused = false;
+      resetReader();
+    } else {
+      displayMessage(text, kind);
+      if (ok || already) setTimeout(() => startScanner(), 1500);
+    }
+  };
+  const sendMemberScan = async (qrCode, admit, { auto }) => {
+    const data = await makeAPICall(`${API_URL}/api/checkin`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ qrCode, source: 'scanner', ...(admit ? { memberAdmit: admit } : {}) })
+    });
+    if (!data) return;
+    if (data.returnStatus === 'needs_member_admit') return askMemberAdmit(qrCode, data, { auto });
+    showMemberResult(data, { auto });
+  };
+  const askMemberAdmit = (qrCode, data, { auto }) => {
+    playWarningSound();
+    scanningPaused = true;
+    const readerElement = document.getElementById('reader');
+    if (readerElement) readerElement.style.border = '4px solid #17a2b8';
+    const m = data.member;
+    const heading = `Member: ${memberLine(m)}`;
+    if (auto) resultContainer.innerHTML = `<span style="color: #17a2b8; font-weight: bold;">[${getTimestamp()}] ${esc(heading)}</span>`;
+    else displayMessage(heading, 'warning');
+    actionContainer.innerHTML = '';
+    const panel = document.createElement('div');
+    panel.className = 'member-admit-panel';
+    const done = () => { actionContainer.innerHTML = ''; };
+    for (const s of data.showings || []) {
+      const row = document.createElement('div');
+      row.className = 'status-button-group member-showing';
+      const label = document.createElement('div');
+      label.className = 'member-showing-label';
+      const seats = s.seatsLeft === null ? '' : ` \u00b7 ${s.seatsLeft} seat${s.seatsLeft === 1 ? '' : 's'} left`;
+      label.textContent = `${s.title} \u00b7 ${s.label}${seats}`;
+      row.appendChild(label);
+      if (s.blocked) {
+        const why = document.createElement('div');
+        why.className = 'member-showing-blocked';
+        why.textContent = s.blocked;
+        row.appendChild(why);
+      } else if (s.admittedAt) {
+        const why = document.createElement('div');
+        why.className = 'member-showing-blocked';
+        why.textContent = `Already admitted ${checkedInByText({ checkedInAt: s.admittedAt })}`;
+        row.appendChild(why);
+      } else {
+        const admit = document.createElement('button');
+        admit.textContent = 'Admit';
+        admit.className = 'action-button check-in-button';
+        admit.disabled = m.remaining < 1;
+        admit.onclick = async () => { done(); await sendMemberScan(qrCode, { showingId: s.id, guest: false }, { auto }); };
+        row.appendChild(admit);
+        if (m.guestsAllowed && !s.guestAdmitted) {
+          const guest = document.createElement('button');
+          guest.textContent = 'Admit + guest';
+          guest.className = 'action-button check-in-button';
+          guest.disabled = m.remaining < 2;
+          guest.onclick = async () => { done(); await sendMemberScan(qrCode, { showingId: s.id, guest: true }, { auto }); };
+          row.appendChild(guest);
+        }
+      }
+      panel.appendChild(row);
+    }
+    const skip = document.createElement('button');
+    skip.textContent = "Don't admit";
+    skip.className = 'action-button restart-button';
+    skip.onclick = () => {
+      done();
+      if (auto) {
+        resultContainer.innerHTML = `<span style="color: #dc3545; font-weight: bold;">[${getTimestamp()}] \u2717 Not admitted: ${esc(m.name)}</span>`;
+        scanningPaused = false;
+        resetReader();
+      } else {
+        startScanner();
+      }
+    };
+    panel.appendChild(skip);
+    actionContainer.appendChild(panel);
+  };
+  // ---- END MEMBER PASSES ----
   
   // Improved QR scanning configuration - optimized for detection speed
   const getOptimalConfig = () => {
@@ -383,6 +490,10 @@ document.addEventListener('DOMContentLoaded', function() {
       displayMessage("No QR code scanned yet", "error");
       return;
     }
+    if (isMemberPass(qrCode)) {
+      try { await sendMemberScan(qrCode, null, { auto: false }); } catch (error) { displayMessage("Error: " + error.message, "error"); }
+      return;
+    }
     
     // Show loading state
     const statusElement = document.getElementById("check-in-status") || createStatusElement();
@@ -487,6 +598,14 @@ document.addEventListener('DOMContentLoaded', function() {
         case 'needs_confirm_showtime':
           askShowtimeOverride(qrCode, data, { auto: false });
           break;
+        case 'needs_member_admit':
+          askMemberAdmit(qrCode, data, { auto: false });
+          break;
+        case 'successful_member_checkin':
+        case 'member_already_admitted':
+        case 'failed_member_pass':
+          showMemberResult(data, { auto: false });
+          break;
         case 'successful_checkin':
           displayMessage(`Checked in${data.overridden ? ' (admitted anyway)' : ''}: ${ticketLine(data) || 'ticket'}`, "success");
           // Unpause scanner and prepare for next scan
@@ -495,7 +614,7 @@ document.addEventListener('DOMContentLoaded', function() {
           }, 1500); // Brief delay to show success message
           break;
         case 'successful_skeleton_key_checkin':
-          displayMessage(`Skeleton key accepted: ${data.description || 'Access granted'}`, "success");
+          displayMessage(`Skeleton key accepted: ${data.description || 'Access granted'}${data.holderName ? ` (${data.holderName})` : ''}`, "success");
           // Unpause scanner and prepare for next scan
           setTimeout(() => {
             startScanner(); // This will unpause and reset border
@@ -514,7 +633,9 @@ document.addEventListener('DOMContentLoaded', function() {
           displayMessage(`Ticket is not valid (${data.ticketStatus || 'not valid'})`, "error");
           break;
         case 'failed_skeleton_key_limit':
-          displayMessage(data.message || "Skeleton key daily limit reached", "error");
+        case 'failed_skeleton_key_expired':
+        case 'failed_skeleton_key_total_limit':
+          displayMessage(data.message || "Skeleton key limit reached", "error");
           break;
         case 'failed_skeleton_key_rate_limit':
           displayMessage(data.message || "Skeleton key used too frequently", "error");
@@ -567,12 +688,20 @@ document.addEventListener('DOMContentLoaded', function() {
         case 'needs_confirm_showtime':
           askShowtimeOverride(qrCode, data, { auto: true });
           break;
+        case 'needs_member_admit':
+          askMemberAdmit(qrCode, data, { auto: true });
+          break;
+        case 'successful_member_checkin':
+        case 'member_already_admitted':
+        case 'failed_member_pass':
+          showMemberResult(data, { auto: true });
+          break;
         case 'successful_checkin':
           resultContainer.innerHTML = `<span style="color: #28a745; font-weight: bold;">[${timestamp}] ✓ Checked in${data.overridden ? ' (admitted anyway)' : ''}${ticketLine(data) ? ': ' + esc(ticketLine(data)) : ''}</span>`;
           playSuccessSound();
           break;
         case 'successful_skeleton_key_checkin':
-          resultContainer.innerHTML = `<span style="color: #28a745; font-weight: bold;">[${timestamp}] ✓ Skeleton key: ${data.description || 'Access granted'}</span>`;
+          resultContainer.innerHTML = `<span style="color: #28a745; font-weight: bold;">[${timestamp}] ✓ Skeleton key: ${esc(data.description || 'Access granted')}${data.holderName ? ` (${esc(data.holderName)})` : ''}</span>`;
           playSuccessSound();
           break;
         case 'failed_no_QRCode':
@@ -592,6 +721,8 @@ document.addEventListener('DOMContentLoaded', function() {
           playErrorSound();
           break;
         case 'failed_skeleton_key_limit':
+        case 'failed_skeleton_key_expired':
+        case 'failed_skeleton_key_total_limit':
           resultContainer.innerHTML = `<span style="color: #dc3545; font-weight: bold;">[${timestamp}] ✗ ${data.message || 'Skeleton key limit reached'}</span>`;
           playErrorSound();
           break;

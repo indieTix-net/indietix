@@ -44,7 +44,12 @@ Create a staff account in **User Management** (new accounts can only check peopl
 
 ## Skeleton keys (comps and re-entry)
 
-Reusable QR codes for comps, re-entry or staff, set up in **Client Settings → Skeleton Keys**. Each can have limits (uses per day, total uses, an expiry date), can be revoked, and every use is logged.
+Reusable QR codes for comps, re-entry or staff, set up in **Client Settings → Skeleton Keys**. Each can have limits (uses per day, total uses, an expiry date, uses in 10 minutes), can be revoked, and every use is logged.
+
+- **Belongs To:** optionally name the person a key is for (with their email and phone). The scanner shows the name when the key is used.
+- **Days follow your venue's clock:** a key expiring today works until midnight, and a daily limit starts over at midnight.
+- **Uses in 10 minutes** (5 unless you change it) stops a copied code being passed down a line. Raise it for a group comp.
+- For regular customers who pay for a set number of visits, use [Memberships](14-memberships.md) instead: each member gets their own pass.
 
 ## Printing paper ticket stubs (optional)
 

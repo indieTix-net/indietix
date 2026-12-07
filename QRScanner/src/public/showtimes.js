@@ -101,6 +101,8 @@
             .filter((part, i, all) => part && all.findIndex((p) => String(p).toLowerCase() === String(part).toLowerCase()) === i) // no "Movie · Movie"
             .join(' · ');
         $('hide-public').checked = event.publicListing === false;
+        $('no-passes').checked = event.passesAllowed === false;
+        $('member-value').value = event.memberReportValue === null || event.memberReportValue === undefined ? '' : Number(event.memberReportValue).toFixed(2);
         const body = $('showings-body');
         body.replaceChildren();
         if (event.showings.length === 0) {
@@ -502,6 +504,25 @@
         }
     }
 
+    // MEMBERSHIPS: "No member passes" (saved right away) and the value a
+    // member admission reports to distributors (blank = Client Settings).
+    async function saveMemberSettings(trigger) {
+        if (!currentEvent) return;
+        const box = $('no-passes');
+        trigger.disabled = true;
+        try {
+            const result = await api('PUT', `/api/events/${currentEvent.id}/member-settings`, { passesAllowed: !box.checked, memberReportValue: $('member-value').value.trim() });
+            currentEvent.passesAllowed = result.passesAllowed;
+            currentEvent.memberReportValue = result.memberReportValue;
+            $('member-value').value = result.memberReportValue === null ? '' : Number(result.memberReportValue).toFixed(2);
+        } catch (error) {
+            box.checked = currentEvent.passesAllowed === false;
+            await UIDialogs.showMessage({ type: 'error', title: 'Could not save', message: error.message });
+        } finally {
+            trigger.disabled = false;
+        }
+    }
+
     document.addEventListener('DOMContentLoaded', async () => {
         $('import-btn').addEventListener('click', runImport);
         $('edit-details-btn').addEventListener('click', openDetails);
@@ -509,6 +530,8 @@
         $('details-form').addEventListener('submit', saveDetails);
         $('delete-event-btn').addEventListener('click', deleteCurrentEvent);
         $('hide-public').addEventListener('change', savePublicListing);
+        $('no-passes').addEventListener('change', (e) => saveMemberSettings(e.target));
+        $('member-value-save').addEventListener('click', (e) => saveMemberSettings(e.target));
         $('event-select').addEventListener('change', (e) => showEvent(e.target.value));
         $('show-archived').addEventListener('change', () => loadEvents($('event-select').value));
         $('showtime-form').addEventListener('submit', submitForm);

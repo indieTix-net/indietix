@@ -49,6 +49,7 @@ Open **Showtimes** and pick a movie or event. The table lists each showtime with
 
 ![Editing a show's name, description and poster](images/event-details.webp)
 
+- **Member passes:** with [Memberships](14-memberships.md) on, tick **No member passes for this show** to refuse passes for it, or set **Member admission value for box office reports** for this title only (blank = the Client Settings value).
 - **Name, description and poster:** on the Showtimes page, pick the show and choose **Edit name, description, poster**. The form shows what customers see now. Change what you need (choose an image file to replace the poster) and **Save**. The Square item changes too, so there's no need to edit it in Square. Tickets already sold keep the name they were bought under.
 - **Delete event:** a show nothing was ever sold for is deleted completely, in IndieTix and in Square. This can't be undone.
 - **End event:** once any ticket has been sold for a show, even one that was later refunded, the button says **End event** instead, so its sales history and reports are kept. Its upcoming showtimes come off sale and the item is archived in Square. **Nothing is refunded automatically**: the message says how many tickets for those showtimes need refunding on **List Orders**.

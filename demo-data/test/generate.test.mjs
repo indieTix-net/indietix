@@ -64,14 +64,14 @@ test('loads into a freshly onboarded venue database, links intact', async () => 
   for (const [table, rows] of Object.entries(demo.tables)) assert.equal(await count(table), rows.length, table);
   const orphans = await client.query(`
     SELECT
-      (SELECT count(*)::int FROM "QRCodeProduct" p WHERE NOT EXISTS (SELECT 1 FROM "QRCodeProductToOrder" l WHERE l."QRCodeProductID" = p."ID")) AS unlinked_tickets,
+      (SELECT count(*)::int FROM "QRCodeProduct" p WHERE p."QRCode" NOT LIKE 'MEMBER-%' AND NOT EXISTS (SELECT 1 FROM "QRCodeProductToOrder" l WHERE l."QRCodeProductID" = p."ID")) AS unlinked_tickets,
       (SELECT count(*)::int FROM "QRCodeProductToOrder" l WHERE NOT EXISTS (SELECT 1 FROM "Order" o WHERE o."ID" = l."OrderID")) AS missing_orders,
       (SELECT count(*)::int FROM "Order" o WHERE o."CustomerID" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "Customer" c WHERE c."ID" = o."CustomerID")) AS missing_customers,
       (SELECT count(*)::int FROM "SmsConsent" s WHERE NOT EXISTS (SELECT 1 FROM "Customer" c WHERE c."ID" = s."CustomerID")) AS consent_without_customer`);
   assert.deepEqual(orphans.rows[0], { unlinked_tickets: 0, missing_orders: 0, missing_customers: 0, consent_without_customer: 0 });
   // The view operators query works over the data.
   const view = await client.query(`SELECT count(*)::int AS n FROM "OrderProductView"`);
-  assert.equal(view.rows[0].n, demo.tables.QRCodeProduct.length);
+  assert.equal(view.rows[0].n, sold(demo).length, 'member admissions have no order, so they are not in the order view');
 });
 
 test('the settings are merged in, and the box-office report has rows for a past Saturday', async () => {
@@ -126,7 +126,7 @@ test('the Showtimes page has the venue\'s shows: every ticket on a real showing,
     SELECT
       (SELECT count(*)::int FROM "Showing" s WHERE s."Capacity" - s."HeldSeats" < (SELECT count(*) FROM "QRCodeProduct" q WHERE q."ShowingID" = s."ID" AND q."Status" = 'valid') AND s."Status" <> 'expired') AS oversold,
       (SELECT count(*)::int FROM "QRCodeProduct" q JOIN "ExternalCatalogLink" l ON l."EntityType" = 'showing' AND l."EntityID" = q."ShowingID"
-        WHERE NOT q."ProductMetadata" @> jsonb_build_object('modifiers', jsonb_build_array(jsonb_build_object('catalog_object_id', l."ExternalID")))) AS mismatched`);
+        WHERE q."QRCode" NOT LIKE 'MEMBER-%' AND NOT q."ProductMetadata" @> jsonb_build_object('modifiers', jsonb_build_array(jsonb_build_object('catalog_object_id', l."ExternalID")))) AS mismatched`);
   assert.deepEqual(db.rows[0], { oversold: 0, mismatched: 0 });
   assert.equal(demo.settings.ROOM_CAPACITY['Main Auditorium'], 220);
 });
@@ -170,11 +170,11 @@ test('tickets per movie and per live event set the averages; months sets the his
 
 test('a total ticket count is hit exactly; customers exactly; orders per customer closely', () => {
   const d = generateDemo({ ...options, tickets: 20000, customers: 3000, ordersPerCustomer: 3 });
-  assert.equal(d.tables.QRCodeProduct.length, 20000);
+  assert.equal(sold(d).length, 20000);
   assert.equal(d.summary.customers, 3000);
   assert.ok(Math.abs(d.summary.ordersPerCustomer - 3) < 0.25, String(d.summary.ordersPerCustomer));
   const small = generateDemo({ ...options, kind: 'live', months: 3, tickets: 500, customers: 100, ordersPerCustomer: 2 });
-  assert.equal(small.tables.QRCodeProduct.length, 500);
+  assert.equal(sold(small).length, 500);
   assert.equal(small.summary.customers, 100);
 });
 
@@ -183,6 +183,26 @@ test('bad sizes are refused with a readable message', () => {
   assert.throws(() => resolveOptions({ customers: -5 }), /customers must be a whole number/);
   assert.throws(() => resolveOptions({ months: 0 }), /months must be/);
   assert.throws(() => generateDemo({ ...options, tickets: 1000, customers: 5000, ordersPerCustomer: 3 }), /orders need at least as many tickets/);
+});
+
+// Tickets sold through orders (member admissions are extra, with no order).
+function sold(d) { return d.tables.QRCodeProduct.filter(t => !t.QRCode.startsWith('MEMBER-')); }
+
+test('memberships: plans, members in every status, and admissions inside each plan\'s allowance', () => {
+  assert.equal(demo.settings.MEMBERSHIPS_ENABLED, 'true');
+  assert.equal(demo.tables.MembershipPlan.length, 3);
+  assert.deepEqual([...new Set(demo.tables.MemberPass.map(p => p.Status))].sort(), ['active', 'cancelled', 'ended', 'past_due', 'paused']);
+  const memberTickets = demo.tables.QRCodeProduct.filter(t => t.QRCode.startsWith('MEMBER-'));
+  assert.ok(memberTickets.length > 5, String(memberTickets.length));
+  assert.equal(memberTickets.length, demo.tables.PassUse.length);
+  assert.ok(memberTickets.every(t => t.ProductPrice === 0 && t.ReportedValue === 8 && t.CheckedIn));
+  const per = new Map();
+  for (const u of demo.tables.PassUse) per.set(`${u.MemberPassID}|${u.PeriodStart}`, (per.get(`${u.MemberPassID}|${u.PeriodStart}`) || 0) + 1);
+  for (const [key, n] of per) {
+    const pass = demo.tables.MemberPass.find(p => p.ID === Number(key.split('|')[0]));
+    assert.ok(n <= demo.tables.MembershipPlan.find(p => p.ID === pass.PlanID).AllowanceCount, key);
+  }
+  assert.equal(demo.tables.Event.filter(e => e.PassesAllowed === false).length, 1);
 });
 
 // ---- every data model is in the demo ----
