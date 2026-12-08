@@ -30,7 +30,7 @@ Common problems at the box office and how to fix them.
 
 **A showtime sold out but there are seats left.** Check its **Capacity** and **Held seats** on the Showtimes page, and the room's **Seats** in Client Settings → Event Locations. Raising the capacity puts it straight back on sale.
 
-**Support says a show was changed in Square.** Its showtimes, name, description or poster were changed directly in Square. Make the change on the Showtimes page instead, or undo it in Square.
+**An email says showtimes are out of sync with Square.** A show's showtimes, name, description or poster were changed directly in Square. The email lists each show and what's different. Make the change on the Showtimes page instead, or undo it in Square. It comes once a day for each difference until they match. If it says a show is no longer a ticket item (its UseQRCode was turned off in Square) and it isn't coming back, use **Remove from IndieTix** on the Showtimes page; the Square item is kept.
 
 **Add Movie or Add Event says a Distributor choice is missing.** The name in **Client Settings → Square Ticket Items** isn't one of the Distributor attribute's choices in Square. Add the choice in Square and set it on the item.
 

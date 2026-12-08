@@ -31,7 +31,7 @@ import { buildZip } from './utils/zip.mjs';
 import { listSquareSubscriptionPlans, syncSquareMemberships } from './utils/membership-sync.mjs';
 import { sendMemberPass, sendPendingPasses, findPassByOptInToken, textPassNow, reservationEmail, reserveLink } from './utils/member-pass-delivery.mjs';
 import { MembershipError, PASS_STATUSES, parseGraceDays, parseReportValue, listPlans, createPlan, updatePlan, listPasses, createPass, getPass, updatePass, findPassByCode, memberAtDoor, admitMember, voidPassUse, reservableShowings, reserveShowing, checkReserveToken } from './utils/memberships.mjs';
-import { parseShowtimeLabel, createDraftEvent, publishEventLinks, discardDraftEvent, validateRoomCapacity, ShowtimeError, listEvents, getEventWithShowings, addShowing, editShowing, setShowingSeats, cancelShowing, importFromSquare, getEventDetails, editEventDetails, deleteEvent, showingsForTickets, syncShowingSales, readShowtimeSeats, loadPublicEvents, setPublicListing } from './utils/native-events.mjs';
+import { parseShowtimeLabel, createDraftEvent, publishEventLinks, discardDraftEvent, validateRoomCapacity, ShowtimeError, listEvents, getEventWithShowings, addShowing, editShowing, setShowingSeats, cancelShowing, importFromSquare, getEventDetails, editEventDetails, deleteEvent, removeEventFromIndieTix, showingsForTickets, syncShowingSales, readShowtimeSeats, loadPublicEvents, setPublicListing } from './utils/native-events.mjs';
 import { normalizeSubject, findSubjectRecords, previewRecords, exportRecords, redactRecords, subjectFingerprint, summarizeRecords } from './utils/privacy-requests.mjs';
 import { sendSms, buildMessageBody, normalizeToE164, maskForDisplay } from 'sms-utils';
 // Shared QR-gen/PDF-overlay logic (see ../../ticket-pdf-lib) -- comes from
@@ -6772,6 +6772,12 @@ app.delete('/api/events/:eventId', requireAuth, requirePermission('edit'), (req,
     const { eventId } = showtimeIds(req);
     const result = await deleteEvent(pool, requireSquareToken(config), eventId);
     return { success: true, ...result, event: result.action === 'ended' ? await getEventWithShowings(pool, eventId) : null };
+  }));
+// Remove from IndieTix only; Square is left as it is (no tickets only).
+app.post('/api/events/:eventId/remove-from-indietix', requireAuth, requirePermission('edit'), (req, res) =>
+  withShowtimePool(req, res, async (pool) => {
+    const { eventId } = showtimeIds(req);
+    return { success: true, ...(await removeEventFromIndieTix(pool, eventId)) };
   }));
 // ---- END EVENT DETAILS ROUTES ----
 

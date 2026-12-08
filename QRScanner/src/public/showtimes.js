@@ -114,6 +114,8 @@
         const del = $('delete-event-btn');
         del.textContent = event.ticketsEver > 0 ? 'End event' : 'Delete event';
         del.style.display = event.ticketsEver > 0 && upcoming === 0 && event.status === 'archived' ? 'none' : '';
+        // Remove from IndieTix (Square untouched): only with no tickets ever.
+        $('remove-event-btn').style.display = event.ticketsEver > 0 ? 'none' : '';
     }
 
     function upcomingShowings(event) {
@@ -226,6 +228,28 @@
             loadEvents(event.id);
         } catch (error) {
             await UIDialogs.showMessage({ type: 'error', title: ending ? 'Event not ended' : 'Event not deleted', message: error.message, details: error.details });
+        }
+    }
+
+    // For an item that's no longer a ticket item in Square (UseQRCode turned
+    // off) and is used there for something else: Delete event would delete
+    // it from Square too.
+    async function removeCurrentEvent() {
+        const event = currentEvent;
+        if (!event) return;
+        const ok = await UIDialogs.showConfirm({
+            title: 'Remove from IndieTix?',
+            message: `"${event.title}" and its showtimes are removed from IndieTix only. Its item in Square is left exactly as it is (not deleted, archived or changed). Use this when the item is no longer a ticket item in Square. This can't be undone here.`,
+            confirmText: 'Remove from IndieTix',
+            danger: true
+        });
+        if (!ok) return;
+        try {
+            await api('POST', `/api/events/${event.id}/remove-from-indietix`);
+            await UIDialogs.showMessage({ type: 'success', title: 'Removed from IndieTix', message: `"${event.title}" is no longer in IndieTix. Its Square item wasn't changed.` });
+            loadEvents();
+        } catch (error) {
+            await UIDialogs.showMessage({ type: 'error', title: 'Not removed', message: error.message, details: error.details });
         }
     }
 
@@ -529,6 +553,7 @@
         $('details-close').addEventListener('click', closeDetails);
         $('details-form').addEventListener('submit', saveDetails);
         $('delete-event-btn').addEventListener('click', deleteCurrentEvent);
+        $('remove-event-btn').addEventListener('click', removeCurrentEvent);
         $('hide-public').addEventListener('change', savePublicListing);
         $('no-passes').addEventListener('change', (e) => saveMemberSettings(e.target));
         $('member-value-save').addEventListener('click', (e) => saveMemberSettings(e.target));

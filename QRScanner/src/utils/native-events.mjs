@@ -820,6 +820,49 @@ export async function deleteEvent(pool, accessToken, eventId) {
   }
   return { action: 'ended', cancelledShowtimes: outcome.cancelledShowtimes, ticketsToRefund: outcome.ticketsToRefund, archived, archiveError };
 }
+
+/**
+ * Remove an event from IndieTix only, leaving Square as it is (the Showtimes
+ * page's Remove from IndieTix, 2026-12-08). For an item that stopped being a
+ * ticket item in Square (UseQRCode turned off) and is used there for
+ * something else, where Delete event would delete it from Square too. Only
+ * for an event no ticket was ever made for: one with sales stays, for its
+ * history and reports (End event). Also clears its reported Square
+ * differences (ShowtimeDriftNotice, if the venue has the table).
+ */
+export async function removeEventFromIndieTix(pool, eventId) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock($1, $2)', [EVENT_LOCK_CLASS, eventId]);
+    const event = (await client.query(`SELECT "ID", "Title" FROM "Event" WHERE "ID" = $1 AND "Status" <> 'draft'`, [eventId])).rows[0];
+    if (!event) throw new ShowtimeError(404, 'Event not found');
+    if (await ticketsEverSold(client, eventId) > 0) {
+      throw new ShowtimeError(409, 'Tickets have been made for this event, so it stays in IndieTix for its sales history and reports. Use End event instead.');
+    }
+    await client.query(`DELETE FROM "ExternalCatalogLink" WHERE "EntityType" = 'showing' AND "EntityID" IN (SELECT "ID" FROM "Showing" WHERE "EventID" = $1)`, [eventId]);
+    await client.query(`DELETE FROM "ExternalCatalogLink" WHERE "EntityType" = 'ticket_type' AND "EntityID" IN (SELECT "ID" FROM "TicketType" WHERE "EventID" = $1)`, [eventId]);
+    await client.query(`DELETE FROM "ExternalCatalogLink" WHERE "EntityType" = 'event' AND "EntityID" = $1`, [eventId]);
+    await client.query(`DELETE FROM "Showing" WHERE "EventID" = $1`, [eventId]);
+    await client.query(`DELETE FROM "TicketType" WHERE "EventID" = $1`, [eventId]);
+    await client.query(`DELETE FROM "Event" WHERE "ID" = $1`, [eventId]);
+    await client.query('SAVEPOINT drift');
+    try {
+      await client.query(`DELETE FROM "ShowtimeDriftNotice" WHERE "EventID" = $1`, [eventId]);
+    } catch (error) {
+      if (error.code !== '42P01') throw error;
+      await client.query('ROLLBACK TO SAVEPOINT drift');
+    }
+    await client.query('COMMIT');
+    console.log(`Event ${eventId} "${event.Title}" removed from IndieTix (no tickets); Square left as it is`);
+    return { action: 'removed' };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw wrapMissingTables(error);
+  } finally {
+    client.release();
+  }
+}
 // ---- END EVENT DETAILS ----
 
 // ---- SHOWING SALES SYNC ----

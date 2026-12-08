@@ -329,7 +329,8 @@ export const handler = async (event, context) => {
       // ---- NATIVE EVENTS: nightly sync + drift check (after Square's cleanup) ----
       if (client.configuration?.SQUARE_ACCESS_TOKEN) {
         try {
-          result.nativeEvents = await syncNativeEvents({ ...baseDbConfig, database: client.clientId }, client.configuration.SQUARE_ACCESS_TOKEN, client.clientId);
+          result.nativeEvents = await syncNativeEvents({ ...baseDbConfig, database: client.clientId }, client.configuration.SQUARE_ACCESS_TOKEN, client.clientId,
+            { useQrAttribute: client.configuration.USE_QR_CODE || 'UseQRCode' });
           console.log(`Native events for ${client.clientId}:`, JSON.stringify({ ...result.nativeEvents, drift: result.nativeEvents.drift?.length, reported: result.nativeEvents.reported?.length }));
           result.nativeEvents.emailed = await sendDriftEmail(buildDriftEmail(client, result.nativeEvents.reported));
         } catch (error) {

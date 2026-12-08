@@ -16,6 +16,9 @@
 //  - a showtime renamed in Square
 //  - an item deleted from Square, or unarchived there while IndieTix has it
 //    archived
+//  - an item that's no longer a ticket item in Square (its UseQRCode turned
+//    off while it's not archived; 2026-12-08): reported alone, pointing at
+//    the Showtimes page's Remove from IndieTix, which keeps the Square item
 //  - the item's name, description or poster changed in Square (2026-11-23;
 //    the Showtimes page edits them in both places). The poster is only
 //    checked once IndieTix knows which image it is (an IMAGE link).
@@ -61,6 +64,16 @@ function sameText(a, b) {
   return norm(a) === norm(b);
 }
 
+/**
+ * Is UseQRCode (the venue's USE_QR_CODE name) on for this Square item, on
+ * the item or any variation? The same test this job uses to find ticket
+ * items (filterItemsByCustomAttribute in index.mjs).
+ */
+export function isTicketItem(item, attributeName = 'UseQRCode') {
+  const on = (values) => Object.values(values || {}).some((a) => a?.name === attributeName && a?.boolean_value === true);
+  return on(item?.custom_attribute_values) || (item?.item_data?.variations || []).some((v) => on(v?.custom_attribute_values));
+}
+
 /** Name, description and poster changed on the Square item by hand. */
 export function detailsDrift(event, itemData) {
   const found = [];
@@ -77,9 +90,10 @@ export function detailsDrift(event, itemData) {
  * @param {object} dbConfig connection settings for the venue's own database
  * @param {string} accessToken the venue's Square token
  * @param {string} clientId for log lines
+ * @param {{ useQrAttribute?: string }} [options] the venue's USE_QR_CODE name
  * @returns {Promise<{ skipped?: string, showingsExpired: number, linksClosed: number, eventsArchived: number, drift: string[] }>}
  */
-export async function syncNativeEvents(dbConfig, accessToken, clientId) {
+export async function syncNativeEvents(dbConfig, accessToken, clientId, { useQrAttribute = 'UseQRCode' } = {}) {
   const summary = { showingsExpired: 0, linksClosed: 0, eventsArchived: 0, drift: [], reported: [] };
   const found = [];
   const db = new Client(dbConfig);
@@ -127,6 +141,12 @@ export async function syncNativeEvents(dbConfig, accessToken, clientId) {
       const item = event.ItemID ? square.get(event.ItemID) : null;
       if (event.ItemID && !item) { drift('its Square item was deleted in Square'); continue; }
       const archivedInSquare = item?.item_data?.is_archived === true;
+      // Not checked on archived items: ones archived before 2026-11-20 lost
+      // their custom attributes to an old archive bug.
+      if (item && !archivedInSquare && !isTicketItem(item, useQrAttribute)) {
+        drift(`it's no longer a ticket item in Square (${useQrAttribute} is off). If it isn't coming back, use Remove from IndieTix on the Showtimes page (the Square item is kept)`);
+        continue;
+      }
 
       // 2. Item archived in Square (by this job or by hand) -> event archived.
       if (archivedInSquare && event.Status === 'active') {

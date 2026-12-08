@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import { startPostgresContainer, stopPostgresContainer, createDatabase } from 'test-db-harness';
 import { createDatabaseObjects } from '../../clientSetup-Teardown/src/index.js';
-import { syncNativeEvents, buildDriftEmail } from '../src/native-events.mjs';
+import { syncNativeEvents, buildDriftEmail, isTicketItem } from '../src/native-events.mjs';
 import { sendDriftEmail } from '../src/index.mjs';
 
 // ---- NATIVE EVENTS: the nightly sync + drift check ----
@@ -37,7 +37,8 @@ after(async () => {
   await stopPostgresContainer(containerName);
 });
 
-const item = (id, archived, name, extra = {}) => ({ type: 'ITEM', id, item_data: { name, is_archived: archived, ...extra } });
+const USE_QR = { 'Square$UseQRCode': { name: 'UseQRCode', type: 'BOOLEAN', boolean_value: true } };
+const item = (id, archived, name, extra = {}, customAttributes = USE_QR) => ({ type: 'ITEM', id, custom_attribute_values: customAttributes, item_data: { name, is_archived: archived, ...extra } });
 const list = (id, modifiers) => ({ type: 'MODIFIER_LIST', id, modifier_list_data: { name: 'Show Time', modifiers: modifiers.map(([mid, name]) => ({ type: 'MODIFIER', id: mid, modifier_data: { name } })) } });
 
 async function event(title, status, itemId, listId, { description = null, imageId = null } = {}) {
@@ -244,4 +245,31 @@ test('sendDriftEmail sends the raw email and never throws', async () => {
   const { result } = await quietly(() => sendDriftEmail(email, async () => { throw new Error('SES down'); }));
   assert.deepEqual(result, { sent: false, reason: 'SES down' });
   assert.equal(await sendDriftEmail(null), null);
+});
+
+// ---- no longer a ticket item (UseQRCode turned off in Square), 2026-12-08 ----
+test('an unarchived item with UseQRCode off is reported once, as no longer a ticket item, and nothing else is said about it', async () => {
+  const e = await event('Karaoke League', 'archived', 'ITEM-K', 'LIST-K', { description: 'Ours.' });
+  squareObjects = { 'ITEM-K': item('ITEM-K', false, 'Karaoke League', { description_plaintext: 'Theirs.' }, {}), 'LIST-K': list('LIST-K', [['MOD-K', 'Sun 06-09-2030 7:00 PM (Main)']]) };
+  const { result, logged } = await quietly(() => syncNativeEvents(venueConfig, 'token', 'venue_sync'));
+  assert.deepEqual(result.drift, ['"Karaoke League": it\'s no longer a ticket item in Square (UseQRCode is off). If it isn\'t coming back, use Remove from IndieTix on the Showtimes page (the Square item is kept)']);
+  assert.equal(logged.length, 1);
+  assert.equal(await statusOf('Event', e), 'archived', 'reported, not changed');
+});
+
+test('UseQRCode: the venue\'s own attribute name, on the item or a variation; archived items are not checked', async () => {
+  const variationOnly = { id: 'V', item_data: { variations: [{ custom_attribute_values: { x: { name: 'Tickets', boolean_value: true } } }] } };
+  assert.equal(isTicketItem(variationOnly, 'Tickets'), true);
+  assert.equal(isTicketItem(variationOnly), false);
+  assert.equal(isTicketItem({ custom_attribute_values: { x: { name: 'UseQRCode', boolean_value: false } } }), false);
+
+  await event('Old Archive', 'archived', 'ITEM-O', 'LIST-O');
+  squareObjects = { 'ITEM-O': item('ITEM-O', true, 'Old Archive', {}, undefined), 'LIST-O': list('LIST-O', []) };
+  const { result } = await quietly(() => syncNativeEvents(venueConfig, 'token', 'venue_sync'));
+  assert.deepEqual(result.drift, [], 'stripped by the old archive bug, not reported');
+
+  await event('Own Name', 'active', 'ITEM-N', 'LIST-N');
+  Object.assign(squareObjects, { 'ITEM-N': item('ITEM-N', false, 'Own Name', {}, { a: { name: 'Tickets', boolean_value: true } }), 'LIST-N': list('LIST-N', []) });
+  const own = await quietly(() => syncNativeEvents(venueConfig, 'token', 'venue_sync', { useQrAttribute: 'Tickets' }));
+  assert.deepEqual(own.result.drift, []);
 });
