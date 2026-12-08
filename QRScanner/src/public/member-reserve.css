@@ -12,3 +12,14 @@
 .mr-show-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 .mr-show.is-reserved { border-color: #2e7d32; }
 .mr-show.is-reserved .mr-show-note { color: #2e7d32; opacity: 1; font-weight: 600; }
+.mr-rules { font-size: 0.9rem; padding: 0.5rem 0.75rem; border-left: 3px solid rgba(127, 127, 127, 0.5); }
+.mr-period {
+    display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.25rem 1rem;
+    margin-top: 1.25rem; padding-bottom: 0.25rem; border-bottom: 2px solid rgba(127, 127, 127, 0.5);
+}
+.mr-period:first-child { margin-top: 0; }
+.mr-period-dates { font-weight: 700; }
+.mr-period-left { font-weight: 600; }
+.mr-period-left.is-empty { color: #c62828; }
+.mr-show.is-off { opacity: 0.6; }
+.mr-show-actions .btn:disabled { cursor: not-allowed; }

@@ -72,6 +72,32 @@ export function periodStart(startsOn, period, onDate) {
   return addMonths(startsOn, k * step);
 }
 
+// Last day of the allowance period that `onDate` falls in ('term' runs to
+// the paid-through date), so pages can say "Dec 19 - Jan 18".
+export function periodEnd(startsOn, period, onDate, paidThrough) {
+  if (period === 'day') return onDate;
+  if (period === 'term' || onDate < startsOn) return paidThrough || null;
+  const start = periodStart(startsOn, period, onDate);
+  if (period === 'week') return addDays(start, 6);
+  const step = period === 'year' ? 12 : 1;
+  let k = 0;
+  while (addMonths(startsOn, k * step) < start) k++;
+  return addDays(addMonths(startsOn, (k + 1) * step), -1);
+}
+
+// How a plan's periods run, in words: "counted from the 19th of each month".
+export function periodRule(plan, startsOn) {
+  const day = Number(String(startsOn).slice(8, 10));
+  const nth = (n) => `${n}${[11, 12, 13].includes(n % 100) ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th')}`;
+  switch (plan.AllowancePeriod) {
+    case 'month': return `counted from the ${nth(day)} of each month`;
+    case 'week': return `counted from each ${toDate(startsOn).toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'long' })}`;
+    case 'year': return `counted from ${toDate(startsOn).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric' })} each year`;
+    case 'day': return 'each day';
+    default: return 'for the whole membership';
+  }
+}
+
 const PERIOD_WORDS = { day: 'day', week: 'week', month: 'month', year: 'year', term: 'membership' };
 export function allowanceText(plan) {
   const n = plan.AllowanceCount;
@@ -536,21 +562,36 @@ export async function reservableShowings(pool, passId, { nowText, graceDays }) {
   if (r.rows.length === 0) throw new MembershipError(404, 'Membership not found');
   const pass = r.rows[0];
   const plan = (await pool.query(`SELECT * FROM "MembershipPlan" WHERE "ID" = $1`, [pass.PlanID])).rows[0];
+  const startsOnText = String(pass.StartsOn).slice(0, 10);
   const member = {
     name: pass.HolderName, planName: plan ? plan.Name : 'Unknown plan', allowanceText: plan ? allowanceText(plan) : '',
-    guestsAllowed: Boolean(plan?.GuestsAllowed), paidThrough: String(pass.PaidThrough).slice(0, 10), email: pass.HolderEmail || null
+    allowanceCount: plan ? plan.AllowanceCount : 0, periodRule: plan ? periodRule(plan, startsOnText) : '',
+    dailyCap: plan?.DailyCap || null, guestsAllowed: Boolean(plan?.GuestsAllowed),
+    paidThrough: String(pass.PaidThrough).slice(0, 10), email: pass.HolderEmail || null
   };
   if (!plan) return { member, showings: [], problem: { reason: 'no_plan', message: 'This membership\'s plan no longer exists' } };
   const problem = reserveProblem(pass, nowText.slice(0, 10), graceDays);
   if (problem) return { member, showings: [], problem };
   const startsOn = String(pass.StartsOn).slice(0, 10);
   const showings = await passShowings(pool, pass, plan, { nowText, from: nowText, to: member.paidThrough });
+  // Per showing: its allowance period (dates + admissions left) and
+  // whether the member's daily limit is already reached that day, the same
+  // checks reserveShowing makes.
   const usedBy = new Map();
+  const dayUses = new Map();
   for (const s of showings) {
     const start = periodStart(startsOn, plan.AllowancePeriod, s.showDate);
     if (s.showDate < startsOn) s.blocked = s.blocked || 'Before this membership starts';
     if (!usedBy.has(start)) usedBy.set(start, await usedInPeriod(pool, pass.ID, start));
+    s.periodStart = start;
+    s.periodEnd = periodEnd(startsOn, plan.AllowancePeriod, s.showDate, member.paidThrough);
     s.remaining = Math.max(0, plan.AllowanceCount - usedBy.get(start));
+    if (plan.DailyCap) {
+      if (!dayUses.has(s.showDate)) dayUses.set(s.showDate, await memberUsesOn(pool, pass.ID, s.showDate));
+      s.dailyFull = dayUses.get(s.showDate) >= plan.DailyCap;
+    } else {
+      s.dailyFull = false;
+    }
   }
   return { member, showings };
 }

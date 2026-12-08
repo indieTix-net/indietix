@@ -2356,11 +2356,15 @@ app.get('/api/public/member-reserve', (req, res) =>
     const first = String(r.member.name || '').trim().split(/\s+/)[0] || '';
     return {
       venueName: config.WEB_HEADER_COMPANY || null,
-      member: { firstName: first, planName: r.member.planName, allowanceText: r.member.allowanceText, guestsAllowed: r.member.guestsAllowed, paidThrough: r.member.paidThrough },
+      member: {
+        firstName: first, planName: r.member.planName, allowanceText: r.member.allowanceText, allowanceCount: r.member.allowanceCount,
+        periodRule: r.member.periodRule, dailyCap: r.member.dailyCap, guestsAllowed: r.member.guestsAllowed, paidThrough: r.member.paidThrough
+      },
       problem: r.problem || null,
       showings: r.showings.map((s) => ({
         id: s.id, title: s.title, label: s.label, startsAt: s.startsAt, kind: s.kind, blocked: s.blocked,
         soldOut: s.seatsLeft !== null && s.seatsLeft < 1, seatsLeft: s.seatsLeft, remaining: s.remaining,
+        periodStart: s.periodStart, periodEnd: s.periodEnd, dailyFull: Boolean(s.dailyFull),
         reserved: Boolean(s.reservedMember || s.admittedAt), guestReserved: Boolean(s.reservedGuest || s.guestAdmitted)
       }))
     };

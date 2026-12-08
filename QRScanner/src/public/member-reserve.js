@@ -51,16 +51,41 @@
         return data;
     }
 
+    const shortDate = (s) => {
+        const [y, m, d] = s.slice(0, 10).split('-').map(Number);
+        return new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    };
+    const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+    // The plan's rules, as the server applies them when Reserve is pressed.
+    function rulesText(m) {
+        const parts = [`${plural(m.allowanceCount, 'admission')} ${m.periodRule}`];
+        if (m.dailyCap) parts.push(`up to ${m.dailyCap} a day`);
+        parts.push(m.guestsAllowed ? 'a guest can come with you (uses one of your admissions)' : 'no guests on this plan');
+        parts.push(`showings through ${dateWords(m.paidThrough)} (paid through)`);
+        return `${m.planName}: ${parts.join('; ')}.`;
+    }
+
+    // Why a showing can't be reserved, or null when it can.
+    function notReservable(s) {
+        if (s.reserved) return s.guestReserved ? 'Reserved for you and a guest' : 'Reserved';
+        if (s.soldOut) return 'Sold out';
+        if (s.remaining < 1) return 'No admissions left in this period';
+        if (s.dailyFull) return 'You already have a show this day (daily limit)';
+        return null;
+    }
+
     function render(data) {
         if (data.venueName) {
             $('mr-venue').textContent = `Reserve a seat at ${data.venueName}`;
             document.title = `Reserve a seat · ${data.venueName}`;
         }
         const m = data.member;
-        $('mr-member').textContent = `${m.firstName ? `${m.firstName} · ` : ''}${m.planName} · ${m.allowanceText}`;
+        $('mr-member').textContent = m.firstName ? `Hi ${m.firstName}` : '';
         show('mr-loading', false);
         if (data.problem) return problem(`You can't reserve right now: ${data.problem.message}.`);
         show('mr-main', true);
+        $('mr-rules').textContent = rulesText(m);
         const list = $('mr-list');
         list.innerHTML = '';
         const usable = data.showings.filter((s) => !s.blocked);
@@ -70,24 +95,37 @@
             return;
         }
         show('mr-empty', false);
+        let lastPeriod = '';
         let lastDay = '';
         for (const s of usable) {
+            const period = `${s.periodStart}|${s.periodEnd}`;
+            if (period !== lastPeriod) {
+                const head = el('div', 'mr-period');
+                head.appendChild(el('span', 'mr-period-dates', s.periodEnd && s.periodEnd !== s.periodStart ? `${shortDate(s.periodStart)} – ${shortDate(s.periodEnd)}` : shortDate(s.periodStart)));
+                head.appendChild(el('span', `mr-period-left${s.remaining < 1 ? ' is-empty' : ''}`, `${s.remaining} of ${m.allowanceCount} admissions left`));
+                list.appendChild(head);
+                lastPeriod = period;
+                lastDay = '';
+            }
             const day = dayWords(s.startsAt);
             if (day !== lastDay) { list.appendChild(el('div', 'mr-day', day)); lastDay = day; }
-            const row = el('div', `mr-show${s.reserved ? ' is-reserved' : ''}`);
+            const why = notReservable(s);
+            const row = el('div', `mr-show${s.reserved ? ' is-reserved' : ''}${why && !s.reserved ? ' is-off' : ''}`);
             const text = el('div', 'mr-show-text');
             text.appendChild(el('div', 'mr-show-title', `${s.title} · ${timeWords(s.startsAt)}`));
-            let note;
-            if (s.reserved) note = s.guestReserved ? 'Reserved for you and a guest' : 'Reserved';
-            else if (s.soldOut) note = 'Sold out';
-            else if (s.remaining < 1) note = 'No admissions left that period';
-            else note = `${s.remaining} admission${s.remaining === 1 ? '' : 's'} left that period${s.seatsLeft !== null && s.seatsLeft <= 10 ? ` · ${s.seatsLeft} seat${s.seatsLeft === 1 ? '' : 's'} left` : ''}`;
-            text.appendChild(el('div', 'mr-show-note', note));
+            const fewSeats = s.seatsLeft !== null && s.seatsLeft <= 10 ? plural(s.seatsLeft, 'seat') + ' left' : '';
+            text.appendChild(el('div', 'mr-show-note', why || fewSeats || ' '));
             row.appendChild(text);
-            if (!s.reserved && !s.soldOut && s.remaining > 0) {
+            if (!why) {
                 const actions = el('div', 'mr-show-actions');
                 actions.appendChild(reserveButton(s, false, 'Reserve'));
-                if (m.guestsAllowed && s.remaining > 1 && (s.seatsLeft === null || s.seatsLeft > 1)) actions.appendChild(reserveButton(s, true, 'Reserve + guest'));
+                // A guest takes a second admission and a second seat.
+                if (m.guestsAllowed) {
+                    const guestWhy = s.remaining < 2 ? 'Only 1 admission left in this period' : (s.seatsLeft !== null && s.seatsLeft < 2 ? 'Only 1 seat left' : null);
+                    const g = reserveButton(s, true, 'Reserve + guest');
+                    if (guestWhy) { g.disabled = true; g.title = guestWhy; }
+                    actions.appendChild(g);
+                }
                 row.appendChild(actions);
             }
             list.appendChild(row);
@@ -105,6 +143,7 @@
             });
             if (!sure) return;
             document.querySelectorAll('.mr-show button').forEach((x) => { x.disabled = true; });
+            show('mr-done', false);
             try {
                 const r = await request('POST', { showingId: s.id, guest });
                 const done = $('mr-done');

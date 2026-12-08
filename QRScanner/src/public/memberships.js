@@ -354,14 +354,17 @@
     // The upcoming showings this member can reserve, as a short form under
     // their record. The server re-checks everything (seats, admissions,
     // paid period) when Reserve is pressed.
+    const periodWords = (s) => (s.periodEnd && s.periodEnd !== s.periodStart ? `${dateWords(s.periodStart)} to ${dateWords(s.periodEnd)}` : 'that day');
     const showingWords = (s) => {
         const notes = [];
         if (s.reservedMember || s.admittedAt) notes.push('already reserved');
         else if (s.blocked) notes.push(s.blocked);
         else if (s.seatsLeft !== null && s.seatsLeft < 1) notes.push('sold out');
+        else if (s.remaining < 1) notes.push(`no admissions left ${periodWords(s)}`);
+        else if (s.dailyFull) notes.push('daily limit reached that day');
         else {
             if (s.seatsLeft !== null) notes.push(`${s.seatsLeft} seat${s.seatsLeft === 1 ? '' : 's'} left`);
-            notes.push(`${s.remaining} admission${s.remaining === 1 ? '' : 's'} left that period`);
+            notes.push(`${s.remaining} admission${s.remaining === 1 ? '' : 's'} left ${periodWords(s)}`);
         }
         return `${s.title} · ${s.label}${notes.length ? ` (${notes.join(', ')})` : ''}`;
     };
@@ -374,7 +377,7 @@
             return panel;
         }
         if (data.problem) { panel.appendChild(el('p', 'text-muted', `Can't reserve: ${data.problem.message}.`)); return panel; }
-        const open = data.showings.filter((s) => !s.blocked && !s.reservedMember && !s.admittedAt && !(s.seatsLeft !== null && s.seatsLeft < 1) && s.remaining > 0);
+        const open = data.showings.filter((s) => !s.blocked && !s.reservedMember && !s.admittedAt && !(s.seatsLeft !== null && s.seatsLeft < 1) && s.remaining > 0 && !s.dailyFull);
         if (open.length === 0) {
             panel.appendChild(el('p', 'text-muted', `No showings to reserve through ${dateWords(data.member.paidThrough)} (paid through).`));
             return panel;
@@ -416,8 +419,19 @@
             } catch (error) { fail(error); } finally { go.disabled = false; }
         });
         row.appendChild(go);
+        // A guest needs a second admission in that period and a second seat.
+        const syncGuest = () => {
+            if (!guestBox) return;
+            const s = data.showings.find((x) => String(x.id) === select.value);
+            const can = s && s.remaining >= 2 && (s.seatsLeft === null || s.seatsLeft >= 2);
+            guestBox.disabled = !can;
+            if (!can) guestBox.checked = false;
+        };
+        select.addEventListener('change', syncGuest);
+        syncGuest();
         panel.appendChild(row);
-        panel.appendChild(el('p', 'text-muted small', `Members can also reserve themselves from the link in their pass email. Only showings through ${dateWords(data.member.paidThrough)} (paid through).`));
+        const m = data.member;
+        panel.appendChild(el('p', 'text-muted small', `${m.allowanceCount} admission${m.allowanceCount === 1 ? '' : 's'} ${m.periodRule}${m.dailyCap ? `, up to ${m.dailyCap} a day` : ''}, ${m.guestsAllowed ? 'guest allowed (uses an admission)' : 'no guests'}. Only showings through ${dateWords(m.paidThrough)} (paid through). Members can also reserve from the link in their pass email.`));
         return panel;
     }
 

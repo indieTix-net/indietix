@@ -181,3 +181,30 @@ test('the pass email links the reservation page', async () => {
   assert.match(text, /Reserve a seat ahead \(for shows that may sell out\): https:\/\/venue\.example\.com\/member-reserve\.html\?client=TESTCLIENT123&pass=\d+&t=/);
   assert.equal(reserveLink({ JWT_SECRET: 'k' }, 'TESTCLIENT123', pass.id), null, 'no web address, no link');
 });
+
+test('periods: each showing carries its period dates, admissions left and the daily limit, as reserving checks them', async () => {
+  const { periodEnd, periodRule } = await import('../src/utils/memberships.mjs');
+  assert.equal(periodEnd('2026-06-19', 'month', '2026-12-10', '2027-06-18'), '2026-12-18');
+  assert.equal(periodEnd('2026-06-19', 'month', '2026-12-20', '2027-06-18'), '2027-01-18');
+  assert.equal(periodEnd('2026-01-31', 'month', '2026-02-28', null), '2026-03-30');
+  assert.equal(periodEnd('2026-12-06', 'week', '2026-12-19', null), '2026-12-19');
+  assert.equal(periodEnd('2026-12-06', 'term', '2027-03-01', '2027-06-01'), '2027-06-01');
+  assert.equal(periodRule({ AllowancePeriod: 'month' }, '2026-06-19'), 'counted from the 19th of each month');
+  assert.equal(periodRule({ AllowancePeriod: 'month' }, '2026-06-01'), 'counted from the 1st of each month');
+
+  const pass = await makePass({}, { dailyCap: 1 });
+  // A second showing the same day as soonShowing.
+  const filmId = (await ctx.pgClient.query(`SELECT "EventID" FROM "Showing" WHERE "ID" = $1`, [soonShowing])).rows[0].EventID;
+  const sameDay = (await ctx.pgClient.query(
+    `INSERT INTO "Showing" ("EventID", "StartsAt", "Venue", "Label") SELECT "EventID", "StartsAt" + interval '1 minute', 'Main', 'Late show' FROM "Showing" WHERE "ID" = $1 RETURNING "ID"`, [soonShowing])).rows[0].ID;
+  assert.ok(filmId);
+  assert.equal((await reserve(pass.id, soonShowing)).status, 200);
+  const list = (await call('GET', `/api/memberships/passes/${pass.id}/reservable`)).json;
+  const row = list.showings.find((s) => s.id === sameDay);
+  assert.deepEqual([row.dailyFull, row.remaining], [true, 3]);
+  assert.ok(row.periodStart && row.periodEnd && row.periodEnd > row.periodStart);
+  assert.equal(list.member.dailyCap, 1);
+  assert.match(list.member.periodRule, /^counted from the \d+(st|nd|rd|th) of each month$/);
+  const refused = await reserve(pass.id, sameDay);
+  assert.deepEqual([refused.status, refused.json.reason], [409, 'daily_cap'], 'the page and the server agree');
+});
