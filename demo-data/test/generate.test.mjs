@@ -217,6 +217,7 @@ const NOT_SEEDED = {
   ApiIdempotency: 'replay records for API keys',
   PrivacyRequest: 'log of real privacy requests',
   CheckInLog: 'filled by scanning on the demo',
+  ShowtimeDriftNotice: "the showtime cleanup job's record of Square differences it already reported; the demo has no Square",
   MarketingSchedule: 'schedules are made on the Marketing page'
 };
 // Columns the database fills itself (its defaults are right for the demo).

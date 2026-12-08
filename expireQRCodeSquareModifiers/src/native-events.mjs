@@ -20,6 +20,15 @@
 //    the Showtimes page edits them in both places). The poster is only
 //    checked once IndieTix knows which image it is (an IMAGE link).
 // A venue database without the tables is skipped quietly.
+//
+// Once a day, not every run (2026-12-08): this job runs every 30 minutes,
+// so an unfixed difference used to be logged, alarm and send an alarm
+// email every run (100+ emails for two hand-edited items). Each difference
+// is now recorded in ShowtimeDriftNotice and reported (SHOWTIME_DRIFT line,
+// so the alarm, plus summary.reported, which the handler emails to the
+// venue with the details) when first seen and again once a day while it
+// lasts; its row is removed once it's fixed. A venue without the table
+// reports every run, as before.
 import pg from 'pg';
 import * as squareApi from 'square-api-lib';
 
@@ -27,6 +36,9 @@ const { Client } = pg;
 const UNDEFINED_TABLE = '42P01';
 const PAST_GRACE = `((NOW() AT TIME ZONE 'America/Chicago') - INTERVAL '5 hours')`;
 const CHICAGO_NOW = `(NOW() AT TIME ZONE 'America/Chicago')`;
+// A little under a day, so the reminder lands on the same run each day
+// (runs are 30 minutes apart; exactly 24 hours could slip to the next one).
+const REMIND_AFTER = `INTERVAL '1435 minutes'`;
 
 async function batchRetrieve(accessToken, ids) {
   const objects = new Map();
@@ -68,7 +80,8 @@ export function detailsDrift(event, itemData) {
  * @returns {Promise<{ skipped?: string, showingsExpired: number, linksClosed: number, eventsArchived: number, drift: string[] }>}
  */
 export async function syncNativeEvents(dbConfig, accessToken, clientId) {
-  const summary = { showingsExpired: 0, linksClosed: 0, eventsArchived: 0, drift: [] };
+  const summary = { showingsExpired: 0, linksClosed: 0, eventsArchived: 0, drift: [], reported: [] };
+  const found = [];
   const db = new Client(dbConfig);
   await db.connect();
   try {
@@ -91,7 +104,10 @@ export async function syncNativeEvents(dbConfig, accessToken, clientId) {
     // 1. Past showings -> expired (whatever Square says).
     summary.showingsExpired = (await db.query(
       `UPDATE "Showing" SET "Status" = 'expired' WHERE "Status" IN ('on_sale', 'sold_out') AND "StartsAt" < ${PAST_GRACE}`)).rowCount;
-    if (events.length === 0) return summary;
+    if (events.length === 0) {
+      await settleDrift(db, found, clientId, summary);
+      return summary;
+    }
 
     const ids = [...new Set(events.flatMap((e) => [e.ItemID, e.ListID]).filter(Boolean))];
     const square = await batchRetrieve(accessToken, ids);
@@ -106,7 +122,7 @@ export async function syncNativeEvents(dbConfig, accessToken, clientId) {
     for (const event of events) {
       const drift = (message) => {
         summary.drift.push(`"${event.Title}": ${message}`);
-        console.error(`SHOWTIME_DRIFT: ${clientId}: event ${event.ID} "${event.Title}": ${message}. Fix it on the Showtimes page (or undo the change in Square).`);
+        found.push({ key: `event ${event.ID}: ${message}`, eventId: event.ID, title: event.Title, message });
       };
       const item = event.ItemID ? square.get(event.ItemID) : null;
       if (event.ItemID && !item) { drift('its Square item was deleted in Square'); continue; }
@@ -150,9 +166,85 @@ export async function syncNativeEvents(dbConfig, accessToken, clientId) {
         }
       }
     }
+    await settleDrift(db, found, clientId, summary);
     return summary;
   } finally {
     await db.end().catch(() => {});
   }
 }
+// Which of this run's differences to report now: new ones, and ones last
+// reported a day ago. Forgets fixed ones. Logs SHOWTIME_DRIFT (the alarm's
+// marker) only for those, and fills summary.reported.
+async function settleDrift(db, found, clientId, summary) {
+  const unique = [...new Map(found.map((f) => [f.key, f])).values()];
+  let due = unique;
+  try {
+    await db.query(`DELETE FROM "ShowtimeDriftNotice" WHERE NOT ("Message" = ANY($1::text[]))`, [unique.map((f) => f.key)]);
+    if (unique.length) {
+      const now = new Set((await db.query(`
+        INSERT INTO "ShowtimeDriftNotice" ("Message", "EventID")
+        SELECT * FROM unnest($1::text[], $2::int[])
+        ON CONFLICT ("Message") DO UPDATE SET "LastNotifiedAt" = CURRENT_TIMESTAMP
+          WHERE "ShowtimeDriftNotice"."LastNotifiedAt" <= CURRENT_TIMESTAMP - ${REMIND_AFTER}
+        RETURNING "Message"`, [unique.map((f) => f.key), unique.map((f) => f.eventId)])).rows.map((r) => r.Message));
+      due = unique.filter((f) => now.has(f.key));
+    }
+  } catch (error) {
+    // Older venue database (no table) or a failed write: report everything,
+    // as before, rather than staying quiet.
+    if (error.code !== UNDEFINED_TABLE) console.warn(`Showtime differences for ${clientId}: couldn't check which were already reported (${error.message}); reporting all of them.`);
+  }
+  for (const f of due) {
+    console.error(`SHOWTIME_DRIFT: ${clientId}: event ${f.eventId} "${f.title}": ${f.message}. Fix it on the Showtimes page (or undo the change in Square).`);
+  }
+  summary.reported = due.map((f) => `"${f.title}": ${f.message}`);
+  const quiet = unique.length - due.length;
+  if (quiet) console.log(`Showtime differences for ${clientId}: ${quiet} still open, already reported in the last day.`);
+}
+
+// ---- SHOWTIME DIFFERENCES EMAIL ----
+// The alarm email only says the alarm went off; this one says what's
+// different. Sent by the handler to the venue's contact email and
+// OWNER_BCC_EMAIL, from its SENDER_EMAIL (like DailyPg's delivery alerts).
+const cleanHeader = (value) => String(value || '').replace(/[\r\n]+/g, ' ').trim();
+const encodeHeader = (value) => (/^[\x20-\x7e]*$/.test(value) ? value : `=?UTF-8?B?${Buffer.from(value, 'utf8').toString('base64')}?=`);
+
+/**
+ * @param {{ clientId: string, configuration?: object, contactEmail?: string }} client
+ * @param {string[]} reported summary.reported
+ * @returns {null | { clientId: string, skipped: string } | { clientId: string, from: string, to: string[], raw: string }}
+ */
+export function buildDriftEmail(client, reported) {
+  if (!reported?.length) return null;
+  const { clientId, configuration = {}, contactEmail } = client;
+  const from = cleanHeader(configuration.SENDER_EMAIL);
+  const to = [...new Set([contactEmail, configuration.OWNER_BCC_EMAIL].map(cleanHeader).filter((e) => e.includes('@')))];
+  if (!from || !to.length) return { clientId, skipped: `no ${!from ? 'SENDER_EMAIL' : 'contact email'} to send it to` };
+  const venue = cleanHeader(configuration.WEB_HEADER_COMPANY || configuration.THEATER_NAME || clientId);
+  const site = cleanHeader(configuration.STATIC_WEBSITE_URL).replace(/\/+$/, '');
+  const text = [
+    `IndieTix's showtime check found ${reported.length === 1 ? 'a difference' : 'differences'} between Square and IndieTix at ${venue}:`,
+    '',
+    ...reported.map((r) => `  - ${r}`),
+    '',
+    'These were changed in Square by hand. Tickets already sold are not affected.',
+    `To fix: make the event match on the Showtimes page${site ? ` (${site}/showtimes.html)` : ''}, or undo the change in Square.`,
+    '',
+    'You will get this once a day for each difference until it matches.',
+    '',
+    `Venue ID: ${clientId}`
+  ].join('\n');
+  const raw = [
+    `From: ${from}`,
+    `To: ${to.join(', ')}`,
+    `Subject: ${encodeHeader(`IndieTix: showtimes out of sync with Square at ${venue}`)}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=UTF-8',
+    'Content-Transfer-Encoding: 8bit',
+    '',
+    text
+  ].join('\r\n');
+  return { clientId, from, to, raw };
+}
+// ---- END SHOWTIME DIFFERENCES EMAIL ----
 // ---- END NATIVE EVENTS ----

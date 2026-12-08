@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import { startPostgresContainer, stopPostgresContainer, createDatabase } from 'test-db-harness';
 import { createDatabaseObjects } from '../../clientSetup-Teardown/src/index.js';
-import { syncNativeEvents } from '../src/native-events.mjs';
+import { syncNativeEvents, buildDriftEmail } from '../src/native-events.mjs';
+import { sendDriftEmail } from '../src/index.mjs';
 
 // ---- NATIVE EVENTS: the nightly sync + drift check ----
 // A real venue database; Square's batch-retrieve stubbed on global fetch.
@@ -64,7 +65,7 @@ async function quietly(work) {
 beforeEach(async () => {
   fetchCalls = [];
   squareObjects = {};
-  for (const t of ['ExternalCatalogLink', 'Showing', 'Event']) await db.query(`DELETE FROM "${t}"`);
+  for (const t of ['ExternalCatalogLink', 'Showing', 'Event', 'ShowtimeDriftNotice']) await db.query(`DELETE FROM "${t}"`);
 });
 
 test('past showtimes are marked expired and their links closed once Square no longer has them; nothing is reported', async () => {
@@ -153,4 +154,94 @@ test('a venue database without the native event tables is skipped quietly, with 
   assert.equal(result.skipped, 'no native event tables');
   assert.deepEqual(logged, []);
   assert.equal(fetchCalls.length, 0);
+});
+
+// ---- once a day, not every run (2026-12-08) ----
+async function handEdited() {
+  const e = await event('Ball at The Hall', 'active', 'ITEM-R', 'LIST-R');
+  squareObjects = { 'ITEM-R': item('ITEM-R', false, 'Ball at The Hall KU vs Ohio St'), 'LIST-R': list('LIST-R', []) };
+  return e;
+}
+const RENAMED = '"Ball at The Hall": its name was changed in Square to "Ball at The Hall KU vs Ohio St"';
+
+test('a difference is reported when first found, not on the next runs, and again once it has been a day', async () => {
+  await handEdited();
+  const first = await quietly(() => syncNativeEvents(venueConfig, 'token', 'venue_sync'));
+  assert.deepEqual(first.result.reported, [RENAMED]);
+  assert.equal(first.logged.length, 1);
+  assert.ok(first.logged[0].startsWith('SHOWTIME_DRIFT: venue_sync: event '));
+
+  const second = await quietly(() => syncNativeEvents(venueConfig, 'token', 'venue_sync'));
+  assert.deepEqual(second.result.drift, [RENAMED], 'still found');
+  assert.deepEqual(second.result.reported, [], 'but not reported again');
+  assert.deepEqual(second.logged, [], 'no alarm line');
+
+  await db.query(`UPDATE "ShowtimeDriftNotice" SET "LastNotifiedAt" = "LastNotifiedAt" - INTERVAL '1 day'`);
+  const nextDay = await quietly(() => syncNativeEvents(venueConfig, 'token', 'venue_sync'));
+  assert.deepEqual(nextDay.result.reported, [RENAMED]);
+  assert.equal(nextDay.logged.length, 1);
+  const third = await quietly(() => syncNativeEvents(venueConfig, 'token', 'venue_sync'));
+  assert.deepEqual(third.result.reported, [], 'the reminder resets the day');
+});
+
+test('a fixed difference is forgotten, so if it comes back it is reported straight away; a new difference on the same event is reported too', async () => {
+  await handEdited();
+  await quietly(() => syncNativeEvents(venueConfig, 'token', 'venue_sync'));
+  squareObjects['ITEM-R'] = item('ITEM-R', false, 'Ball at The Hall');
+  const fixed = await quietly(() => syncNativeEvents(venueConfig, 'token', 'venue_sync'));
+  assert.deepEqual([fixed.result.drift, fixed.result.reported], [[], []]);
+  assert.equal(Number((await db.query(`SELECT count(*) FROM "ShowtimeDriftNotice"`)).rows[0].count), 0);
+
+  squareObjects['ITEM-R'] = item('ITEM-R', false, 'Ball at The Hall KU vs Ohio St');
+  const back = await quietly(() => syncNativeEvents(venueConfig, 'token', 'venue_sync'));
+  assert.deepEqual(back.result.reported, [RENAMED]);
+  squareObjects['ITEM-R'] = item('ITEM-R', false, 'Ball at The Hall KU vs Ohio St', { description_plaintext: 'New text.' });
+  const more = await quietly(() => syncNativeEvents(venueConfig, 'token', 'venue_sync'));
+  assert.deepEqual(more.result.reported, ['"Ball at The Hall": its description was changed in Square']);
+});
+
+test('a venue without the ShowtimeDriftNotice table reports every run, as before', async () => {
+  await handEdited();
+  await db.query(`ALTER TABLE "ShowtimeDriftNotice" RENAME TO "ShowtimeDriftNoticeAway"`);
+  try {
+    for (let run = 0; run < 2; run += 1) {
+      const { result, logged } = await quietly(() => syncNativeEvents(venueConfig, 'token', 'venue_sync'));
+      assert.deepEqual(result.reported, [RENAMED]);
+      assert.equal(logged.length, 1);
+    }
+  } finally {
+    await db.query(`ALTER TABLE "ShowtimeDriftNoticeAway" RENAME TO "ShowtimeDriftNotice"`);
+  }
+});
+
+test('the differences email: details, recipients, the Showtimes link, and an encoded subject', () => {
+  const client = {
+    clientId: 'M5',
+    contactEmail: 'owner@example.com',
+    configuration: { SENDER_EMAIL: 'tickets@example.com', OWNER_BCC_EMAIL: 'owner@example.com', WEB_HEADER_COMPANY: 'Café Hall', STATIC_WEBSITE_URL: 'https://cafe.example.net/' }
+  };
+  assert.equal(buildDriftEmail(client, []), null);
+  const email = buildDriftEmail(client, [RENAMED, '"Karaoke League": its description was changed in Square']);
+  assert.deepEqual(email.to, ['owner@example.com'], 'deduplicated');
+  assert.equal(email.from, 'tickets@example.com');
+  assert.match(email.raw, /^Subject: =\?UTF-8\?B\?/m, 'non-ASCII venue name is encoded');
+  assert.ok(email.raw.includes(`  - ${RENAMED}`));
+  assert.ok(email.raw.includes('Karaoke League'));
+  assert.ok(email.raw.includes('https://cafe.example.net/showtimes.html'));
+  assert.deepEqual(buildDriftEmail({ clientId: 'X', configuration: {} }, [RENAMED]), { clientId: 'X', skipped: 'no SENDER_EMAIL to send it to' });
+});
+
+test('sendDriftEmail sends the raw email and never throws', async () => {
+  const sent = [];
+  const email = buildDriftEmail({ clientId: 'M5', contactEmail: 'a@example.com', configuration: { SENDER_EMAIL: 'b@example.com' } }, [RENAMED]);
+  const quietLog = console.log;
+  console.log = () => {};
+  try {
+    assert.deepEqual(await sendDriftEmail(email, async (command) => { sent.push(command.input); }), { sent: true });
+  } finally { console.log = quietLog; }
+  assert.equal(sent[0].Source, 'b@example.com');
+  assert.deepEqual(sent[0].Destinations, ['a@example.com']);
+  const { result } = await quietly(() => sendDriftEmail(email, async () => { throw new Error('SES down'); }));
+  assert.deepEqual(result, { sent: false, reason: 'SES down' });
+  assert.equal(await sendDriftEmail(null), null);
 });

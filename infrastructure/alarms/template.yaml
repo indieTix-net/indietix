@@ -196,7 +196,7 @@ Resources:
     Type: AWS::CloudWatch::Alarm
     Properties:
       AlarmName: !Sub '${EnvPrefix}-showtime-out-of-sync'
-      AlarmDescription: A showtime in Square no longer matches IndieTix. Either a ticket sold for a showtime IndieTix doesn't know (added in Square instead of the Showtimes page; tickets were issued), a full or freed-up showtime couldn't be taken off or put back on sale in Square, or the nightly check found showtimes added, removed or renamed in Square by hand. Search the logs of getSquareOrders (UNMATCHED_SHOWTIME, CAPACITY_ENFORCEMENT_FAILED), QRScanner (SHOWING_SYNC_FAILED) and the expiry job (SHOWTIME_DRIFT), then fix the showtime on the Showtimes page or in Square.
+      AlarmDescription: A showtime in Square no longer matches IndieTix. Either a ticket sold for a showtime IndieTix doesn't know (added in Square instead of the Showtimes page; tickets were issued), a full or freed-up showtime couldn't be taken off or put back on sale in Square, or the showtime cleanup job found an event or showtime changed in Square by hand (it emails the venue the details, once a day per difference until fixed). Search the logs of getSquareOrders (UNMATCHED_SHOWTIME, CAPACITY_ENFORCEMENT_FAILED), QRScanner (SHOWING_SYNC_FAILED) and the expiry job (SHOWTIME_DRIFT), then fix the showtime on the Showtimes page or in Square.
       Namespace: IndieTix
       MetricName: !Sub '${GetSquareOrdersFunction}-ShowtimeSync'
       Statistic: Sum
