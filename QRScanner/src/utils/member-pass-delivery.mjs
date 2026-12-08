@@ -180,10 +180,12 @@ export async function sendMemberPass(pool, passId, deps) {
 
 // After a sync: Square-billed passes that haven't gone out yet, each tried
 // at most 3 times (counted before sending, so a crash can't loop).
+// Only active (or past-due) members: someone who already cancelled or
+// paused doesn't get an unprompted welcome; staff can still Send pass.
 export async function sendPendingPasses(pool, deps) {
   const pending = (await pool.query(`
     SELECT "ID" FROM "MemberPass"
-     WHERE "Source" = 'square' AND "PassSentAt" IS NULL AND "PassSendTries" < $1 AND "Status" <> 'ended'
+     WHERE "Source" = 'square' AND "PassSentAt" IS NULL AND "PassSendTries" < $1 AND "Status" IN ('active', 'past_due')
        AND ("HolderEmail" IS NOT NULL OR "HolderPhone" IS NOT NULL)
      ORDER BY "ID" LIMIT 50`, [MAX_AUTO_TRIES])).rows;
   const result = { sent: 0, notSent: 0 };

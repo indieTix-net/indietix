@@ -196,3 +196,25 @@ test('no "Prefer text?" when texting is off for the venue', async () => {
     await ctx.pgClient.query(`UPDATE "Client" SET "configuration" = jsonb_set("configuration"::jsonb, '{SEND_SMS}', '"true"')::json`);
   }
 });
+
+test('the automatic send skips cancelled and paused memberships; staff can still send them', async () => {
+  squareHandlers.listSubscriptionPlans = async () => ok({ objects: [
+    { type: 'SUBSCRIPTION_PLAN', id: 'SQ_PLAN_CLUB', subscription_plan_data: { name: 'Movie Club' } },
+    { type: 'SUBSCRIPTION_PLAN_VARIATION', id: 'SQ_VAR', subscription_plan_variation_data: { name: 'Monthly', subscription_plan_id: 'SQ_PLAN_CLUB', phases: [{ cadence: 'MONTHLY' }] } }
+  ] });
+  squareHandlers.searchSubscriptions = async () => ok({ subscriptions: [] });
+  for (const [i, status] of ['cancelled', 'paused'].entries()) {
+    await ctx.pgClient.query(
+      `INSERT INTO "MemberPass" ("PlanID", "HolderName", "HolderEmail", "QRCode", "Status", "StartsOn", "PaidThrough", "Source", "SquareSubscriptionID")
+       VALUES ($1, 'Ada Lovelace', 'ada@example.com', $2, $3, '2026-12-01', '2027-01-06', 'square', $4)`,
+      [planId, `MP-SKIP${i}`, status, `SUB_SKIP${i}`]);
+  }
+  const r = await call('POST', '/api/memberships/sync');
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.passes.sent, 0);
+  assert.equal(emails.length, 0);
+  const { rows } = await ctx.pgClient.query(`SELECT "ID", "PassSendTries" FROM "MemberPass" ORDER BY "ID"`);
+  assert.deepEqual(rows.map((p) => p.PassSendTries), [0, 0]);
+  const manual = await call('POST', `/api/memberships/passes/${rows[0].ID}/send`);
+  assert.equal(manual.json.via, 'email');
+});
