@@ -23,7 +23,7 @@
 // The opt-in routes in app.mjs call findPassByOptInToken / textPassNow.
 
 import crypto from 'node:crypto';
-import { MembershipError, allowanceText } from './memberships.mjs';
+import { MembershipError, allowanceText, reserveToken } from './memberships.mjs';
 
 const COVERS_WORDS = { movie: 'Movies', event: 'Events', both: 'Movies and events' };
 const MAX_AUTO_TRIES = 3;
@@ -45,7 +45,15 @@ export function passPdfInfo(pass, plan) {
   };
 }
 
-export function passEmail(pass, plan, venueName, optInUrl = null) {
+// The member's own "Reserve a seat" page, or null when the venue has no
+// web address (or no secret to sign the link with).
+export function reserveLink(config, clientId, passId) {
+  const t = reserveToken(config.JWT_SECRET, passId);
+  if (!t || !config.STATIC_WEBSITE_URL || !clientId) return null;
+  return `${config.STATIC_WEBSITE_URL}/member-reserve.html?client=${encodeURIComponent(clientId)}&pass=${passId}&t=${t}`;
+}
+
+export function passEmail(pass, plan, venueName, optInUrl = null, reserveUrl = null) {
   const first = String(pass.HolderName || '').trim().split(/\s+/)[0] || 'there';
   const billing = pass.Source === 'square'
     ? 'It renews through Square; you\'ll get Square\'s receipt each time.'
@@ -58,9 +66,25 @@ Welcome to ${plan.Name} at ${venueName}. Your member pass is attached.
 
 What it covers: ${coversLine(plan)}.
 ${billing}
-${optInUrl ? `\nPrefer text? Get your pass on your phone instead: ${optInUrl}\n` : ''}
+${reserveUrl ? `\nReserve a seat ahead (for shows that may sell out): ${reserveUrl}\n` : ''}${optInUrl ? `\nPrefer text? Get your pass on your phone instead: ${optInUrl}\n` : ''}
 At the door, show the QR code on the pass, on your phone or printed. Staff check the name on it, so it only works for you. It's the same pass for as long as you're a member: keep it.
 
+See you soon,
+${venueName}`
+  };
+}
+
+// Confirmation after a reservation (by the member or by staff).
+export function reservationEmail({ holderName, venueName, title, label, guest, reserveUrl }) {
+  const first = String(holderName || '').trim().split(/\s+/)[0] || 'there';
+  return {
+    subject: `Reserved: ${title} at ${venueName}`,
+    text: `Hi ${first},
+
+Your seat${guest ? 's are' : ' is'} reserved: ${title}, ${label}${guest ? ', for you and a guest' : ''}.
+
+At the door, show your member pass; staff scan it and you're in${guest ? ' (your guest comes in on the same scan)' : ''}. This uses ${guest ? 'two of your admissions' : 'one of your admissions'}, and reservations are final.
+${reserveUrl ? `\nReserve another show: ${reserveUrl}\n` : ''}
 See you soon,
 ${venueName}`
   };
@@ -158,7 +182,7 @@ export async function sendMemberPass(pool, passId, deps) {
       try {
         const pdf = await deps.renderPdf(pass.QRCode, info, 'email');
         const optInUrl = out.texted ? null : await passOptInUrl(pool, pass, config, deps.clientId);
-        const { subject, text } = passEmail(pass, plan, venueName, optInUrl);
+        const { subject, text } = passEmail(pass, plan, venueName, optInUrl, reserveLink(config, deps.clientId, pass.ID));
         await deps.sendEmail({
           to: pass.HolderEmail, subject, text,
           attachments: [{ filename: 'Member-Pass.pdf', content: Buffer.from(pdf), contentType: 'application/pdf' }]

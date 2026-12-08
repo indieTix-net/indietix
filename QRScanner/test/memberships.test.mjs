@@ -148,7 +148,12 @@ test('allowance: no admissions left, only one left for a member + guest, and the
 
   const capped = await makePass((await makePlan({ name: 'Daily', allowanceCount: 10, dailyCap: 1, covers: 'both' })).id, { holderName: 'Grace Hopper' });
   assert.equal((await scan(capped.qrCode, { memberAdmit: { showingId: movieShowing } })).json.returnStatus, 'successful_member_checkin');
-  const second = await scan(capped.qrCode, { memberAdmit: { showingId: eventShowing } });
+  // Another show the same day (a fixed offset can cross midnight late in the evening).
+  const sameDay = (await ctx.pgClient.query(
+    `INSERT INTO "Showing" ("EventID", "StartsAt", "Venue", "Label")
+     SELECT (SELECT "EventID" FROM "Showing" WHERE "ID" = $2), "StartsAt" + interval '1 minute', 'Spacement', 'Same day' FROM "Showing" WHERE "ID" = $1 RETURNING "ID"`,
+    [movieShowing, eventShowing])).rows[0].ID;
+  const second = await scan(capped.qrCode, { memberAdmit: { showingId: sameDay } });
   assert.equal(second.json.reason, 'daily_cap');
 });
 

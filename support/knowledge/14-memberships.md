@@ -41,10 +41,22 @@ The pass is a PDF like a ticket, made from your ticket design, with the member's
 - **Square members** get it automatically within 15 minutes of buying (or right away with **Sync now from Square**). If it can't be sent, IndieTix tries again at the next two syncs, then leaves it for you.
 - **Members added by hand:** choose **Send pass** on their record.
 - The record shows when the pass was last sent and how. Choose **Resend pass** if they lost it or changed their email.
+- The email also has a **Reserve a seat** link to the member's own reservation page (see below). It needs your venue's web address in Client Settings.
+
+## Reserving a seat
+
+Members can hold a seat at an upcoming show, so a sellout doesn't leave them at the door. A reservation uses the admission (two with a guest) right away and holds the seat: it counts as sold, so with **Stop selling a showtime when it's full** on (Client Settings), the last seats come off Square like any sale.
+
+- **The member reserves** from the **Reserve a seat** link in their pass email. The page lists the shows their plan covers up to their paid-through date, with admissions left for each period and whether a show is sold out. They choose **Reserve** or **Reserve + guest**.
+- **Staff reserve** on the member's record: under **Reserve a seat**, pick the show, tick **With a guest** if they're bringing one, and choose **Reserve**.
+- Only shows **through the paid-through date** can be reserved. A membership with an overdue payment, paused or ended can't reserve.
+- Each reservation emails the member a confirmation (from your **Sender email**), with the show and whether a guest is included.
+- **At the door**, scan the pass as usual: the show says **RESERVED**. Choose **Check in reservation** (or **Check in reservation + guest**). Nothing more is used. A reserved guest can also come in on a later scan.
+- **Reservations are final.** Only the main login can cancel one: open the member and choose **Cancel reservation**. The admission goes back to the member and the seat is released.
 
 ## At the door
 
-1. Scan the member's pass in the **Ticket Scanner**. Nothing is used yet.
+1. Scan the member's pass in the **Ticket Scanner**. Nothing is used yet (a reserved show says **RESERVED**; see Reserving a seat).
 2. The scanner shows the member's **name**, plan and **admissions left**, and each show within 4 hours of now. Check the name against the person, since a pass is easy to screenshot.
 3. Choose **Admit** on the right show, or **Admit + guest** when the plan allows a guest and two admissions are left.
 4. Shows the pass can't be used for are listed with the reason: not covered by the plan, or the show doesn't take member passes.

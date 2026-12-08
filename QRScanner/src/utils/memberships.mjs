@@ -20,6 +20,12 @@
 //   to PaidThrough; paused and ended don't work.
 // - Showings a pass can use: within CHECKIN hours of now, not cancelled,
 //   event not a draft, event allows passes, kind matches the plan.
+// - Reservations (RESERVATIONS below): a member reserves a future showing
+//   in their paid period (show date <= PaidThrough), alone or with a guest.
+//   It spends the admission(s) now and writes the $0 tickets unchecked
+//   (PassUse.Reserved), so the seats count as sold; scanning the pass at
+//   the door checks them in without spending again. Final: only the main
+//   login can undo one (void).
 // All dates here are venue wall-clock 'YYYY-MM-DD' / 'YYYY-MM-DDTHH:MM:SS'.
 
 import crypto from 'node:crypto';
@@ -64,6 +70,32 @@ export function periodStart(startsOn, period, onDate) {
   while (k > 0 && addMonths(startsOn, k * step) > onDate) k--;
   while (addMonths(startsOn, (k + 1) * step) <= onDate) k++;
   return addMonths(startsOn, k * step);
+}
+
+// Last day of the allowance period that `onDate` falls in ('term' runs to
+// the paid-through date), so pages can say "Dec 19 - Jan 18".
+export function periodEnd(startsOn, period, onDate, paidThrough) {
+  if (period === 'day') return onDate;
+  if (period === 'term' || onDate < startsOn) return paidThrough || null;
+  const start = periodStart(startsOn, period, onDate);
+  if (period === 'week') return addDays(start, 6);
+  const step = period === 'year' ? 12 : 1;
+  let k = 0;
+  while (addMonths(startsOn, k * step) < start) k++;
+  return addDays(addMonths(startsOn, (k + 1) * step), -1);
+}
+
+// How a plan's periods run, in words: "counted from the 19th of each month".
+export function periodRule(plan, startsOn) {
+  const day = Number(String(startsOn).slice(8, 10));
+  const nth = (n) => `${n}${[11, 12, 13].includes(n % 100) ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th')}`;
+  switch (plan.AllowancePeriod) {
+    case 'month': return `counted from the ${nth(day)} of each month`;
+    case 'week': return `counted from each ${toDate(startsOn).toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'long' })}`;
+    case 'year': return `counted from ${toDate(startsOn).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric' })} each year`;
+    case 'day': return 'each day';
+    default: return 'for the whole membership';
+  }
 }
 
 const PERIOD_WORDS = { day: 'day', week: 'week', month: 'month', year: 'year', term: 'membership' };
@@ -304,8 +336,9 @@ export async function getPass(pool, passId, deps = {}) {
   const pass = r.rows[0];
   const plan = (await pool.query(`SELECT * FROM "MembershipPlan" WHERE "ID" = $1`, [pass.PlanID])).rows[0];
   const uses = await pool.query(`
-    SELECT u.*, u."ShowDate"::text AS "ShowDate", u."PeriodStart"::text AS "PeriodStart", e."Title", s."Label", s."StartsAt"::text AS "StartsAt"
+    SELECT u.*, u."ShowDate"::text AS "ShowDate", u."PeriodStart"::text AS "PeriodStart", e."Title", s."Label", s."StartsAt"::text AS "StartsAt", q."CheckedIn"
       FROM "PassUse" u LEFT JOIN "Showing" s ON s."ID" = u."ShowingID" LEFT JOIN "Event" e ON e."ID" = s."EventID"
+      LEFT JOIN "QRCodeProduct" q ON q."ID" = u."QRCodeProductID"
      WHERE u."MemberPassID" = $1 ORDER BY u."UsedAt" DESC, u."ID" DESC LIMIT 200`, [passId]);
   const today = deps.today || new Date().toISOString().slice(0, 10);
   const problem = passProblem(pass, today, parseGraceDays(deps.graceDays));
@@ -319,7 +352,7 @@ export async function getPass(pool, passId, deps = {}) {
     ...passOut(pass), plan: plan ? planOut(plan) : null, problem, thisPeriod: left,
     uses: uses.rows.map((u) => ({
       id: u.ID, title: u.Title, showing: u.Label, startsAt: u.StartsAt, showDate: u.ShowDate, guest: u.Guest,
-      reserved: u.Reserved, usedAt: u.UsedAt, voidedAt: u.VoidedAt, voidedBy: u.VoidedBy, ticketId: u.QRCodeProductID
+      reserved: u.Reserved, checkedIn: u.CheckedIn === true, usedAt: u.UsedAt, voidedAt: u.VoidedAt, voidedBy: u.VoidedBy, ticketId: u.QRCodeProductID
     }))
   };
 }
@@ -339,19 +372,36 @@ export async function findPassByCode(pool, qrCode) {
 const covers = (plan, kind) => plan.Covers === 'both' || plan.Covers === kind;
 const KIND_WORDS = { movie: 'movies', event: 'events' };
 
-// Showings near `nowText` and what this pass can do at each.
-async function doorShowings(db, pass, plan, nowText) {
+// Showings a pass can see, and what it can do at each. Door: within
+// DOOR_WINDOW_HOURS of now. Reservations: { from (timestamp), to (date) }.
+// A pending reservation (tickets written, not checked in) isn't an
+// admission yet: AdmittedAt only counts uses that are walk-ins or whose
+// ticket was checked in.
+async function passShowings(db, pass, plan, { nowText, window, showingId = null, from = null, to = null }) {
+  // $1 = pass, $2 = sold-out statuses, $3 = one showing or null, then the window's own.
+  const [where, order, extra] = window
+    ? [`s."StartsAt" BETWEEN $4::timestamp - make_interval(hours => $5) AND $4::timestamp + make_interval(hours => $5)`,
+       `abs(extract(epoch FROM (s."StartsAt" - $4::timestamp))), `, [nowText, DOOR_WINDOW_HOURS]]
+    : [`s."StartsAt" > $4::timestamp AND s."StartsAt"::date <= $5::date`, '', [from || nowText, to]];
   const r = await db.query(`
     SELECT s."ID", s."Label", s."Venue", s."StartsAt"::text AS "StartsAt", s."Capacity", s."HeldSeats", s."StartsAt"::date::text AS "ShowDate",
            e."ID" AS "EventID", e."Title", e."Kind", e."PassesAllowed",
-           (SELECT COUNT(*)::int FROM "QRCodeProduct" q WHERE q."ShowingID" = s."ID" AND COALESCE(q."Status", 'valid') <> ALL($3::text[])) AS "Sold",
-           (SELECT MIN(u."UsedAt") FROM "PassUse" u WHERE u."MemberPassID" = $4 AND u."ShowingID" = s."ID" AND NOT u."Guest" AND u."VoidedAt" IS NULL) AS "AdmittedAt",
-           EXISTS (SELECT 1 FROM "PassUse" u WHERE u."MemberPassID" = $4 AND u."ShowingID" = s."ID" AND u."Guest" AND u."VoidedAt" IS NULL) AS "GuestAdmitted"
+           (SELECT COUNT(*)::int FROM "QRCodeProduct" q WHERE q."ShowingID" = s."ID" AND COALESCE(q."Status", 'valid') <> ALL($2::text[])) AS "Sold",
+           (SELECT MIN(CASE WHEN u."Reserved" THEN q."LastEditedDate" ELSE u."UsedAt" END) FROM "PassUse" u LEFT JOIN "QRCodeProduct" q ON q."ID" = u."QRCodeProductID"
+             WHERE u."MemberPassID" = $1 AND u."ShowingID" = s."ID" AND NOT u."Guest" AND u."VoidedAt" IS NULL AND (NOT u."Reserved" OR q."CheckedIn")) AS "AdmittedAt",
+           EXISTS (SELECT 1 FROM "PassUse" u LEFT JOIN "QRCodeProduct" q ON q."ID" = u."QRCodeProductID"
+             WHERE u."MemberPassID" = $1 AND u."ShowingID" = s."ID" AND u."Guest" AND u."VoidedAt" IS NULL AND (NOT u."Reserved" OR q."CheckedIn")) AS "GuestAdmitted",
+           EXISTS (SELECT 1 FROM "PassUse" u LEFT JOIN "QRCodeProduct" q ON q."ID" = u."QRCodeProductID"
+             WHERE u."MemberPassID" = $1 AND u."ShowingID" = s."ID" AND NOT u."Guest" AND u."VoidedAt" IS NULL AND u."Reserved" AND NOT COALESCE(q."CheckedIn", false)) AS "ReservedMember",
+           EXISTS (SELECT 1 FROM "PassUse" u LEFT JOIN "QRCodeProduct" q ON q."ID" = u."QRCodeProductID"
+             WHERE u."MemberPassID" = $1 AND u."ShowingID" = s."ID" AND u."Guest" AND u."VoidedAt" IS NULL AND u."Reserved" AND NOT COALESCE(q."CheckedIn", false)) AS "ReservedGuest"
       FROM "Showing" s JOIN "Event" e ON e."ID" = s."EventID"
      WHERE s."Status" <> 'cancelled' AND e."Status" <> 'draft'
-       AND s."StartsAt" BETWEEN $1::timestamp - make_interval(hours => $2) AND $1::timestamp + make_interval(hours => $2)
-     ORDER BY abs(extract(epoch FROM (s."StartsAt" - $1::timestamp))), s."StartsAt", s."ID"`,
-    [nowText, DOOR_WINDOW_HOURS, NOT_SOLD, pass.ID]);
+       AND ($3::int IS NULL OR s."ID" = $3)
+       AND ${where}
+     ORDER BY ${order}s."StartsAt", s."ID"
+     LIMIT 300`,
+    [pass.ID, NOT_SOLD, showingId, ...extra]);
   return r.rows.map((s) => {
     let blocked = null;
     if (s.PassesAllowed === false) blocked = 'This show doesn\'t take member passes';
@@ -359,10 +409,11 @@ async function doorShowings(db, pass, plan, nowText) {
     return {
       id: s.ID, eventId: s.EventID, title: s.Title, label: s.Label, venue: s.Venue, startsAt: s.StartsAt, showDate: s.ShowDate, kind: s.Kind,
       seatsLeft: s.Capacity === null ? null : Math.max(0, s.Capacity - s.HeldSeats - s.Sold),
-      admittedAt: s.AdmittedAt, guestAdmitted: s.GuestAdmitted, blocked
+      admittedAt: s.AdmittedAt, guestAdmitted: s.GuestAdmitted, reservedMember: s.ReservedMember, reservedGuest: s.ReservedGuest, blocked
     };
   });
 }
+const doorShowings = (db, pass, plan, nowText) => passShowings(db, pass, plan, { nowText, window: true });
 
 async function usedInPeriod(db, passId, start) {
   const r = await db.query(`SELECT COUNT(*)::int AS n FROM "PassUse" WHERE "MemberPassID" = $1 AND "PeriodStart" = $2 AND "VoidedAt" IS NULL`, [passId, start]);
@@ -393,6 +444,54 @@ export async function memberAtDoor(pool, pass, { nowText, graceDays }) {
 
 function ticketCode() { return `MEMBER-${crypto.randomBytes(12).toString('base64url')}`; }
 
+// The $0 Member / Member guest tickets and their PassUse rows, one per
+// entry in `guests` (false = the member, true = their guest). Door
+// admissions are written checked in; reservations unchecked (Reserved).
+async function writeMemberTickets(client, { pass, plan, showing, guests, start, opts, reserved }) {
+  const event = (await client.query(`SELECT * FROM "Event" WHERE "ID" = $1`, [showing.eventId])).rows[0];
+  const item = await client.query(`SELECT "ExternalID" FROM "ExternalCatalogLink" WHERE "EntityType" = 'event' AND "EntityID" = $1 AND "ExternalType" = 'ITEM' AND "DeletedAt" IS NULL LIMIT 1`, [event.ID]);
+  const sample = await client.query(`SELECT "ProductLocation" FROM "QRCodeProduct" WHERE "ShowingID" = $1 AND "ProductLocation" IS NOT NULL LIMIT 1`, [showing.id]);
+  const reportValue = parseReportValue(event.MemberReportValue) ?? parseReportValue(opts.reportValueDefault);
+  const [firstName, ...rest] = pass.HolderName.split(/\s+/);
+  const tickets = [];
+  for (const isGuest of guests) {
+    const code = ticketCode();
+    const ins = await client.query(
+      `INSERT INTO "QRCodeProduct" ("QRCode", "CheckedIn", "CreatedDate", "ExpirationDate", "LastEditedDate", "ProductMetadata",
+         "ProductDate", "ProductName", "ProductLocation", "ProductType", "ProductDetails", "ProductPrice", "ReportedValue", "ProductID",
+         "EmailAddress", "FirstName", "LastName", "PhoneNumber", "Distributor", "ProductVenue", "ProductSeatCode", "Status", "CustomerID", "ShowingID")
+       VALUES ($1, $19, NOW(), $2::timestamp + interval '1 day', NOW(), $3, $2, $4, $5, $6, $7, 0, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'valid', $17, $18)
+       RETURNING "ID"`,
+      [code, showing.startsAt, JSON.stringify({ memberPassId: pass.ID, planId: plan.ID, planName: plan.Name, guest: isGuest, ...(reserved ? { reserved: true } : {}) }),
+        event.Title, sample.rows[0]?.ProductLocation || opts.location || 'IndieTix',
+        event.EventType || (event.Kind === 'movie' ? 'Movie' : 'Event'), showing.label, reportValue,
+        item.rows[0]?.ExternalID || `event-${event.ID}`, pass.HolderEmail, isGuest ? 'Guest of' : firstName,
+        isGuest ? pass.HolderName : (rest.join(' ') || null), pass.HolderPhone, event.Distributor || 'Unknown', showing.venue,
+        isGuest ? 'Member guest' : 'Member', pass.CustomerID, showing.id, !reserved]);
+    await client.query(
+      `INSERT INTO "PassUse" ("MemberPassID", "QRCodeProductID", "ShowingID", "ShowDate", "PeriodStart", "Guest", "Reserved", "UserType", "UserID")
+       VALUES ($1, $2, $3, $4, $5, $6, $9, $7, $8)`,
+      [pass.ID, ins.rows[0].ID, showing.id, showing.showDate, start, isGuest, opts.user?.userType || null, opts.user?.userId ?? null, Boolean(reserved)]);
+    tickets.push({ id: ins.rows[0].ID, qrCode: code, guest: isGuest });
+  }
+  return tickets;
+}
+
+// A reservation's tickets still waiting at the door, by member / guest.
+async function pendingReservation(db, passId, showingId) {
+  const r = await db.query(`
+    SELECT u."Guest", q."ID", q."QRCode" FROM "PassUse" u JOIN "QRCodeProduct" q ON q."ID" = u."QRCodeProductID"
+     WHERE u."MemberPassID" = $1 AND u."ShowingID" = $2 AND u."Reserved" AND u."VoidedAt" IS NULL AND NOT COALESCE(q."CheckedIn", false)
+       AND COALESCE(q."Status", 'valid') = 'valid'
+     ORDER BY u."ID"`, [passId, showingId]);
+  const out = {};
+  for (const row of r.rows) out[row.Guest ? 'guest' : 'member'] ||= { id: row.ID, qrCode: row.QRCode, guest: row.Guest };
+  return out;
+}
+async function checkInReserved(client, tickets) {
+  for (const t of tickets) await client.query(`UPDATE "QRCodeProduct" SET "CheckedIn" = true, "LastEditedDate" = NOW() WHERE "ID" = $1`, [t.id]);
+}
+
 // Admit a member (and optionally their guest) to one showing: the allowance
 // check and the new tickets happen in one transaction under a per-pass
 // lock, so two scanners can't both spend the last admission. Returns
@@ -414,53 +513,38 @@ export async function admitMember(pool, qrCode, showingId, guest, opts) {
     const showing = (await doorShowings(client, pass, plan, opts.nowText)).find((s) => s.id === showingId);
     if (!showing) throw new MembershipError(409, 'That showing isn\'t open for member admission right now', { reason: 'no_showing' });
     if (showing.blocked) throw new MembershipError(409, showing.blocked, { reason: 'not_covered' });
-    if (guest && !plan.GuestsAllowed) throw new MembershipError(409, 'This membership doesn\'t include a guest', { reason: 'no_guest' });
-    if (showing.admittedAt) {
+    const pending = await pendingReservation(client, pass.ID, showing.id);
+    if (guest && !plan.GuestsAllowed && !pending.guest) throw new MembershipError(409, 'This membership doesn\'t include a guest', { reason: 'no_guest' });
+    if (showing.admittedAt && !pending.member) {
+      if (guest && pending.guest) {
+        await checkInReserved(client, [pending.guest]);
+        await client.query('COMMIT');
+        return { tickets: [pending.guest], fromReservation: true, showing, member: { name: pass.HolderName, planName: plan.Name } };
+      }
       if (guest) throw new MembershipError(409, 'A guest has to come in with the member, on the same scan', { reason: 'guest_late' });
       await client.query('COMMIT');
       return { alreadyAdmitted: true, admittedAt: showing.admittedAt, showing, member: { name: pass.HolderName } };
     }
+    // Reserved tickets are checked in; anything not reserved is a new admission.
+    const reservedNow = [pending.member, guest ? pending.guest : null].filter(Boolean);
+    const newGuests = [...(pending.member ? [] : [false]), ...(guest && !pending.guest ? [true] : [])];
     const startsOn = String(pass.StartsOn).slice(0, 10);
     const start = periodStart(startsOn, plan.AllowancePeriod, showing.showDate);
     const remaining = plan.AllowanceCount - await usedInPeriod(client, pass.ID, start);
-    const need = guest ? 2 : 1;
-    if (remaining < need) {
+    const need = newGuests.length;
+    if (need > 0 && remaining < need) {
       throw new MembershipError(409, remaining > 0
         ? `Only ${remaining} admission left this ${PERIOD_WORDS[plan.AllowancePeriod]}: admit the member alone`
         : `No admissions left this ${PERIOD_WORDS[plan.AllowancePeriod]} (${allowanceText(plan)})`, { reason: 'no_admissions_left', remaining: Math.max(0, remaining) });
     }
-    if (plan.DailyCap && await memberUsesOn(client, pass.ID, showing.showDate) >= plan.DailyCap) {
+    if (newGuests.includes(false) && plan.DailyCap && await memberUsesOn(client, pass.ID, showing.showDate) >= plan.DailyCap) {
       throw new MembershipError(409, `Daily limit reached (${plan.DailyCap} a day)`, { reason: 'daily_cap' });
     }
-
-    const event = (await client.query(`SELECT * FROM "Event" WHERE "ID" = $1`, [showing.eventId])).rows[0];
-    const item = await client.query(`SELECT "ExternalID" FROM "ExternalCatalogLink" WHERE "EntityType" = 'event' AND "EntityID" = $1 AND "ExternalType" = 'ITEM' AND "DeletedAt" IS NULL LIMIT 1`, [event.ID]);
-    const sample = await client.query(`SELECT "ProductLocation" FROM "QRCodeProduct" WHERE "ShowingID" = $1 AND "ProductLocation" IS NOT NULL LIMIT 1`, [showing.id]);
-    const reportValue = parseReportValue(event.MemberReportValue) ?? parseReportValue(opts.reportValueDefault);
-    const [firstName, ...rest] = pass.HolderName.split(/\s+/);
-    const tickets = [];
-    for (const isGuest of guest ? [false, true] : [false]) {
-      const code = ticketCode();
-      const ins = await client.query(
-        `INSERT INTO "QRCodeProduct" ("QRCode", "CheckedIn", "CreatedDate", "ExpirationDate", "LastEditedDate", "ProductMetadata",
-           "ProductDate", "ProductName", "ProductLocation", "ProductType", "ProductDetails", "ProductPrice", "ReportedValue", "ProductID",
-           "EmailAddress", "FirstName", "LastName", "PhoneNumber", "Distributor", "ProductVenue", "ProductSeatCode", "Status", "CustomerID", "ShowingID")
-         VALUES ($1, true, NOW(), $2::timestamp + interval '1 day', NOW(), $3, $2, $4, $5, $6, $7, 0, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'valid', $17, $18)
-         RETURNING "ID"`,
-        [code, showing.startsAt, JSON.stringify({ memberPassId: pass.ID, planId: plan.ID, planName: plan.Name, guest: isGuest }),
-          event.Title, sample.rows[0]?.ProductLocation || opts.location || 'IndieTix',
-          event.EventType || (event.Kind === 'movie' ? 'Movie' : 'Event'), showing.label, reportValue,
-          item.rows[0]?.ExternalID || `event-${event.ID}`, pass.HolderEmail, isGuest ? 'Guest of' : firstName,
-          isGuest ? pass.HolderName : (rest.join(' ') || null), pass.HolderPhone, event.Distributor || 'Unknown', showing.venue,
-          isGuest ? 'Member guest' : 'Member', pass.CustomerID, showing.id]);
-      await client.query(
-        `INSERT INTO "PassUse" ("MemberPassID", "QRCodeProductID", "ShowingID", "ShowDate", "PeriodStart", "Guest", "Reserved", "UserType", "UserID")
-         VALUES ($1, $2, $3, $4, $5, $6, false, $7, $8)`,
-        [pass.ID, ins.rows[0].ID, showing.id, showing.showDate, start, isGuest, opts.user?.userType || null, opts.user?.userId ?? null]);
-      tickets.push({ id: ins.rows[0].ID, qrCode: code, guest: isGuest });
-    }
+    await checkInReserved(client, reservedNow);
+    const written = need ? await writeMemberTickets(client, { pass, plan, showing, guests: newGuests, start, opts, reserved: false }) : [];
+    const tickets = [...reservedNow, ...written];
     await client.query('COMMIT');
-    return { tickets, showing, member: { name: pass.HolderName, planName: plan.Name, remaining: remaining - need } };
+    return { tickets, fromReservation: reservedNow.length > 0, showing, member: { name: pass.HolderName, planName: plan.Name, remaining: Math.max(0, remaining - need) } };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
@@ -469,19 +553,136 @@ export async function admitMember(pool, qrCode, showingId, guest, opts) {
   }
 }
 
+// ---- RESERVATIONS ----
+// The showings a member can reserve: after now, up to their paid-through
+// date, each with seats left, why it can't be used (blocked), whether it's
+// already reserved/admitted, and the admissions left in its period.
+export async function reservableShowings(pool, passId, { nowText, graceDays }) {
+  const r = await pool.query(`${PASS_SELECT} WHERE m."ID" = $1`, [passId]);
+  if (r.rows.length === 0) throw new MembershipError(404, 'Membership not found');
+  const pass = r.rows[0];
+  const plan = (await pool.query(`SELECT * FROM "MembershipPlan" WHERE "ID" = $1`, [pass.PlanID])).rows[0];
+  const startsOnText = String(pass.StartsOn).slice(0, 10);
+  const member = {
+    name: pass.HolderName, planName: plan ? plan.Name : 'Unknown plan', allowanceText: plan ? allowanceText(plan) : '',
+    allowanceCount: plan ? plan.AllowanceCount : 0, periodRule: plan ? periodRule(plan, startsOnText) : '',
+    dailyCap: plan?.DailyCap || null, guestsAllowed: Boolean(plan?.GuestsAllowed),
+    paidThrough: String(pass.PaidThrough).slice(0, 10), email: pass.HolderEmail || null
+  };
+  if (!plan) return { member, showings: [], problem: { reason: 'no_plan', message: 'This membership\'s plan no longer exists' } };
+  const problem = reserveProblem(pass, nowText.slice(0, 10), graceDays);
+  if (problem) return { member, showings: [], problem };
+  const startsOn = String(pass.StartsOn).slice(0, 10);
+  const showings = await passShowings(pool, pass, plan, { nowText, from: nowText, to: member.paidThrough });
+  // Per showing: its allowance period (dates + admissions left) and
+  // whether the member's daily limit is already reached that day, the same
+  // checks reserveShowing makes.
+  const usedBy = new Map();
+  const dayUses = new Map();
+  for (const s of showings) {
+    const start = periodStart(startsOn, plan.AllowancePeriod, s.showDate);
+    if (s.showDate < startsOn) s.blocked = s.blocked || 'Before this membership starts';
+    if (!usedBy.has(start)) usedBy.set(start, await usedInPeriod(pool, pass.ID, start));
+    s.periodStart = start;
+    s.periodEnd = periodEnd(startsOn, plan.AllowancePeriod, s.showDate, member.paidThrough);
+    s.remaining = Math.max(0, plan.AllowanceCount - usedBy.get(start));
+    if (plan.DailyCap) {
+      if (!dayUses.has(s.showDate)) dayUses.set(s.showDate, await memberUsesOn(pool, pass.ID, s.showDate));
+      s.dailyFull = dayUses.get(s.showDate) >= plan.DailyCap;
+    } else {
+      s.dailyFull = false;
+    }
+  }
+  return { member, showings };
+}
+
+// Reserving needs a membership that works today and isn't behind on
+// payment: only the paid period can be reserved.
+function reserveProblem(pass, today, graceDays) {
+  const problem = passProblem(pass, today, graceDays);
+  if (problem && problem.reason !== 'not_started') return problem;
+  if (String(pass.PaidThrough).slice(0, 10) < today) return { reason: 'unpaid', message: 'This membership isn\'t paid ahead, so there\'s nothing to reserve' };
+  return null;
+}
+
+// Reserve one showing for the member (and a guest when the plan allows).
+// Spends the admission(s) now; the tickets wait unchecked for the door.
+// opts: { nowText, graceDays, reportValueDefault, location, user }
+export async function reserveShowing(pool, passId, showingId, guest, opts) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const found = await client.query(`${PASS_SELECT} WHERE m."ID" = $1`, [passId]);
+    if (found.rows.length === 0) throw new MembershipError(404, 'Membership not found');
+    const pass = found.rows[0];
+    await client.query('SELECT pg_advisory_xact_lock($1, $2)', [MEMBERSHIP_LOCK, pass.ID]);
+    const plan = (await client.query(`SELECT * FROM "MembershipPlan" WHERE "ID" = $1`, [pass.PlanID])).rows[0];
+    if (!plan) throw new MembershipError(409, 'This membership\'s plan no longer exists', { reason: 'no_plan' });
+    const problem = reserveProblem(pass, opts.nowText.slice(0, 10), opts.graceDays);
+    if (problem) throw new MembershipError(409, problem.message, { reason: problem.reason });
+    const paidThrough = String(pass.PaidThrough).slice(0, 10);
+    const [showing] = await passShowings(client, pass, plan, { nowText: opts.nowText, from: opts.nowText, to: paidThrough, showingId });
+    if (!showing) throw new MembershipError(409, `That showing can't be reserved: only upcoming showings through ${dateWords(paidThrough)} (paid through)`, { reason: 'not_reservable' });
+    if (showing.blocked) throw new MembershipError(409, showing.blocked, { reason: 'not_covered' });
+    const startsOn = String(pass.StartsOn).slice(0, 10);
+    if (showing.showDate < startsOn) throw new MembershipError(409, `This membership starts ${dateWords(startsOn)}`, { reason: 'not_started' });
+    if (showing.reservedMember || showing.admittedAt) throw new MembershipError(409, 'Already reserved for this showing', { reason: 'already_reserved' });
+    if (guest && !plan.GuestsAllowed) throw new MembershipError(409, 'This membership doesn\'t include a guest', { reason: 'no_guest' });
+    const start = periodStart(startsOn, plan.AllowancePeriod, showing.showDate);
+    const remaining = plan.AllowanceCount - await usedInPeriod(client, pass.ID, start);
+    const need = guest ? 2 : 1;
+    if (remaining < need) {
+      throw new MembershipError(409, remaining > 0
+        ? `Only ${remaining} admission left that ${PERIOD_WORDS[plan.AllowancePeriod]}: reserve without the guest`
+        : `No admissions left that ${PERIOD_WORDS[plan.AllowancePeriod]} (${allowanceText(plan)})`, { reason: 'no_admissions_left', remaining: Math.max(0, remaining) });
+    }
+    if (plan.DailyCap && await memberUsesOn(client, pass.ID, showing.showDate) >= plan.DailyCap) {
+      throw new MembershipError(409, `Daily limit reached (${plan.DailyCap} a day)`, { reason: 'daily_cap' });
+    }
+    if (showing.seatsLeft !== null && showing.seatsLeft < need) {
+      throw new MembershipError(409, showing.seatsLeft > 0 ? `Only ${showing.seatsLeft} seat left: reserve without the guest` : 'This showing is sold out', { reason: 'sold_out', seatsLeft: showing.seatsLeft });
+    }
+    const tickets = await writeMemberTickets(client, { pass, plan, showing, guests: guest ? [false, true] : [false], start, opts, reserved: true });
+    await client.query('COMMIT');
+    return {
+      tickets, showing,
+      member: { name: pass.HolderName, email: pass.HolderEmail || null, planName: plan.Name, remaining: remaining - need }
+    };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+// The member's own reservation link: /member-reserve.html?client=&pass=&t=
+// t is an HMAC of the pass ID with a key derived from the venue's secret,
+// so no token is stored and only someone given the link can open it.
+export function reserveToken(secret, passId) {
+  if (!secret) return null;
+  return crypto.createHmac('sha256', `member-reserve:${secret}`).update(String(passId)).digest('base64url').slice(0, 32);
+}
+export function checkReserveToken(secret, passId, token) {
+  const want = reserveToken(secret, passId);
+  if (!want || typeof token !== 'string' || token.length !== want.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(want), Buffer.from(token));
+}
+// ---- END RESERVATIONS ----
+
 // Undo an admission (wrong showing picked, or a reservation the venue
 // cancels): the admission counts again and its $0 ticket is cancelled.
 export async function voidPassUse(pool, useId, by) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const r = await client.query(`UPDATE "PassUse" SET "VoidedAt" = CURRENT_TIMESTAMP, "VoidedBy" = $2 WHERE "ID" = $1 AND "VoidedAt" IS NULL RETURNING "QRCodeProductID", "MemberPassID"`, [useId, by || null]);
+    const r = await client.query(`UPDATE "PassUse" SET "VoidedAt" = CURRENT_TIMESTAMP, "VoidedBy" = $2 WHERE "ID" = $1 AND "VoidedAt" IS NULL RETURNING "QRCodeProductID", "MemberPassID", "Reserved"`, [useId, by || null]);
     if (r.rows.length === 0) throw new MembershipError(404, 'Admission not found, or already undone');
     if (r.rows[0].QRCodeProductID) {
       await client.query(`UPDATE "QRCodeProduct" SET "Status" = 'cancelled', "CheckedIn" = false, "LastEditedDate" = NOW() WHERE "ID" = $1`, [r.rows[0].QRCodeProductID]);
     }
     await client.query('COMMIT');
-    return { memberPassId: r.rows[0].MemberPassID };
+    return { memberPassId: r.rows[0].MemberPassID, ticketId: r.rows[0].QRCodeProductID, reserved: r.rows[0].Reserved };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
