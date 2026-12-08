@@ -3,6 +3,16 @@ const { Client } = require('pg');
 // Membership tables (createDatabaseObjects step 19). migrations.sql's
 // 2026-12-06 block is the same SQL for existing venues; a test keeps the
 // two identical.
+const SHOWTIME_DRIFT_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS public."ShowtimeDriftNotice" (
+  "ID" SERIAL PRIMARY KEY,
+  "Message" TEXT NOT NULL,
+  "EventID" INTEGER,
+  "FirstSeenAt" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "LastNotifiedAt" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "ShowtimeDriftNotice_Message_idx" ON public."ShowtimeDriftNotice" ("Message");`;
+
 const MEMBERSHIP_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS public."MembershipPlan" (
   "ID" SERIAL PRIMARY KEY,
@@ -1029,6 +1039,13 @@ CREATE INDEX IF NOT EXISTS "CheckInLog_CreatedAt_idx" ON public."CheckInLog" ("C
     // that ticket reports to distributors (bdor_for_date). No FKs.
     await pgClient.query(MEMBERSHIP_SCHEMA_SQL);
     console.log('Membership tables created');
+
+    // 20. ShowtimeDriftNotice -- differences between Square and IndieTix the
+    // showtime cleanup job (expireQRCodeSquareModifiers) has already reported,
+    // so it reports each once a day instead of every run. A row goes away
+    // when its difference is fixed. No customer data. No FKs.
+    await pgClient.query(SHOWTIME_DRIFT_SCHEMA_SQL);
+    console.log('ShowtimeDriftNotice table created');
 
     // ===========================================================
     // FUNCTIONS
@@ -2354,6 +2371,7 @@ exports.handler = async (event, context) => {
 // Does NOT change exports.handler's own behavior.
 exports.createDatabaseObjects = createDatabaseObjects;
 exports.MEMBERSHIP_SCHEMA_SQL = MEMBERSHIP_SCHEMA_SQL;
+exports.SHOWTIME_DRIFT_SCHEMA_SQL = SHOWTIME_DRIFT_SCHEMA_SQL;
 exports.createS3Buckets = createS3Buckets;
 exports.deleteVenueLogos = deleteVenueLogos;
 exports.deleteVenueSite = deleteVenueSite;

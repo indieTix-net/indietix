@@ -62,6 +62,7 @@ test('getClientConfiguration: returns the configuration for a real client databa
   const config = await getClientConfiguration('client_alpha', adminConfig);
   assert.equal(config.clientId, 'client_alpha');
   assert.equal(config.configuration.SQUARE_ACCESS_TOKEN, 'alpha-token');
+  assert.ok(config.contactEmail.includes('@'), "the venue's contact email, for the showtime differences email");
 });
 
 test('getClientConfiguration: returns null for a database with no Client table at all', async () => {

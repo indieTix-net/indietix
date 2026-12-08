@@ -1,7 +1,8 @@
 import { Client } from 'pg';
 import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
+import { SESClient, SendRawEmailCommand } from '@aws-sdk/client-ses';
 import * as squareApi from 'square-api-lib';
-import { syncNativeEvents } from './native-events.mjs';
+import { syncNativeEvents, buildDriftEmail } from './native-events.mjs';
 
 // Initialize AWS clients
 const secretsClient = new SecretsManagerClient({ region: process.env.AWS_REGION || 'us-east-2' });
@@ -121,7 +122,7 @@ async function getClientConfiguration(databaseName, baseDbConfig) {
     
     // Get configuration from Client table
     const configQuery = `
-      SELECT "configuration" 
+      SELECT "configuration", "clientEmail"
       FROM "Client" 
       WHERE "configuration" IS NOT NULL
       LIMIT 1
@@ -139,7 +140,8 @@ async function getClientConfiguration(databaseName, baseDbConfig) {
     
     return {
       clientId: databaseName,
-      configuration: configuration
+      configuration: configuration,
+      contactEmail: result.rows[0].clientEmail || null
     };
     
   } catch (error) {
@@ -259,6 +261,26 @@ export {
     processClientModifiers
 };
 
+// The details of newly reported showtime differences, to the venue (see
+// SHOWTIME DIFFERENCES EMAIL in native-events.mjs). Never throws: a failed
+// email is logged and the run carries on.
+let sesClient;
+export async function sendDriftEmail(email, send = (command) => (sesClient ??= new SESClient({})).send(command)) {
+  if (!email) return null;
+  if (email.skipped) {
+    console.warn(`Showtime differences email not sent for ${email.clientId}: ${email.skipped}`);
+    return { sent: false, reason: email.skipped };
+  }
+  try {
+    await send(new SendRawEmailCommand({ Source: email.from, Destinations: email.to, RawMessage: { Data: Buffer.from(email.raw, 'utf8') } }));
+    console.log(`Showtime differences email sent for ${email.clientId} to ${email.to.length} recipient(s)`);
+    return { sent: true };
+  } catch (error) {
+    console.error(`Showtime differences email failed for ${email.clientId}: ${error.message}`);
+    return { sent: false, reason: error.message };
+  }
+}
+
 export const handler = async (event, context) => {
   console.log('Starting multi-client expired modifier removal process...');
   
@@ -307,8 +329,10 @@ export const handler = async (event, context) => {
       // ---- NATIVE EVENTS: nightly sync + drift check (after Square's cleanup) ----
       if (client.configuration?.SQUARE_ACCESS_TOKEN) {
         try {
-          result.nativeEvents = await syncNativeEvents({ ...baseDbConfig, database: client.clientId }, client.configuration.SQUARE_ACCESS_TOKEN, client.clientId);
-          console.log(`Native events for ${client.clientId}:`, JSON.stringify({ ...result.nativeEvents, drift: result.nativeEvents.drift?.length }));
+          result.nativeEvents = await syncNativeEvents({ ...baseDbConfig, database: client.clientId }, client.configuration.SQUARE_ACCESS_TOKEN, client.clientId,
+            { useQrAttribute: client.configuration.USE_QR_CODE || 'UseQRCode' });
+          console.log(`Native events for ${client.clientId}:`, JSON.stringify({ ...result.nativeEvents, drift: result.nativeEvents.drift?.length, reported: result.nativeEvents.reported?.length }));
+          result.nativeEvents.emailed = await sendDriftEmail(buildDriftEmail(client, result.nativeEvents.reported));
         } catch (error) {
           console.error(`SHOWTIME_DRIFT: ${client.clientId}: the nightly native-events check failed: ${error.message}`);
           result.nativeEvents = { error: error.message };

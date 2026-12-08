@@ -177,3 +177,29 @@ test('delete: if Square won\'t delete the item, nothing is deleted', async () =>
   assert.equal((await eventRow()).Status, 'active');
   assert.equal((await call('GET', `/api/events/${eventId}`)).json.event.showings.length, 2);
 });
+
+// ---- Remove from IndieTix (Square left as it is), 2026-12-08 ----
+test('remove from IndieTix: an event with no tickets leaves IndieTix and nothing in Square is touched', async () => {
+  await ctx.pgClient.query(`INSERT INTO "ShowtimeDriftNotice" ("Message", "EventID") VALUES ($1, $2)`, [`event ${eventId}: its name was changed in Square to "x"`, eventId]);
+  const { status, json } = await call('POST', `/api/events/${eventId}/remove-from-indietix`);
+  assert.equal(status, 200, JSON.stringify(json));
+  assert.equal(json.action, 'removed');
+  assert.deepEqual(square.calls, [], 'no Square calls');
+  assert.ok(square.objects.has('MOCK_ITEM_ID'), 'the Square item is still there');
+  for (const [table, where] of [['Event', `"ID" = ${eventId}`], ['Showing', `"EventID" = ${eventId}`], ['TicketType', `"EventID" = ${eventId}`], ['ShowtimeDriftNotice', `"EventID" = ${eventId}`]]) {
+    assert.equal((await ctx.pgClient.query(`SELECT count(*)::int AS n FROM "${table}" WHERE ${where}`)).rows[0].n, 0, table);
+  }
+  assert.equal((await ctx.pgClient.query(`SELECT count(*)::int AS n FROM "ExternalCatalogLink"`)).rows[0].n, 0);
+  assert.equal((await call('POST', `/api/events/${eventId}/remove-from-indietix`)).status, 404);
+});
+
+test('remove from IndieTix: refused once a ticket was made (End event instead), and needs edit permission', async () => {
+  const modifier = (await ctx.pgClient.query(`SELECT l."ExternalID" FROM "ExternalCatalogLink" l JOIN "Showing" s ON s."ID" = l."EntityID" WHERE l."EntityType" = 'showing' AND s."EventID" = $1 LIMIT 1`, [eventId])).rows[0].ExternalID;
+  await sellTicket(modifier, 'refunded');
+  const { status, json } = await call('POST', `/api/events/${eventId}/remove-from-indietix`);
+  assert.equal(status, 409);
+  assert.match(json.error, /End event/);
+  assert.equal((await eventRow()).Title, 'Details Test Movie');
+  const { token } = await ctx.insertUser({ username: 'doorremove', permissions: { view: false, edit: false, checkIn: true } });
+  assert.equal((await call('POST', `/api/events/${eventId}/remove-from-indietix`, undefined, token)).status, 403);
+});

@@ -1637,3 +1637,27 @@ $fn$;
 $sql$, theatre_id::integer, theatre_name, film_code_prefix);
 END
 $migration$;
+
+
+-- ============================================================
+-- 2026-12-08: ShowtimeDriftNotice -- Square differences already reported
+-- ============================================================
+-- The showtime cleanup job (expireQRCodeSquareModifiers) runs every 30
+-- minutes and used to log (and alarm on) the same Square-vs-IndieTix
+-- difference every run. It now records each one here and reports it
+-- (log line, alarm, email to the venue) once a day until it's fixed.
+-- Must match createDatabaseObjects in src/index.js. The job works without
+-- it (it reports every run, as before), so this can run before or after
+-- that deploy.
+BEGIN;
+
+CREATE TABLE IF NOT EXISTS public."ShowtimeDriftNotice" (
+  "ID" SERIAL PRIMARY KEY,
+  "Message" TEXT NOT NULL,
+  "EventID" INTEGER,
+  "FirstSeenAt" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "LastNotifiedAt" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "ShowtimeDriftNotice_Message_idx" ON public."ShowtimeDriftNotice" ("Message");
+
+COMMIT;

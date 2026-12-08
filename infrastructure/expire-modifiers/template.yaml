@@ -58,6 +58,12 @@ Resources:
             'Fn::Sub': '${EnvPrefix}-PrivateSubnetB'
       Policies:
         - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+        # The showtime differences email to the venue (native-events.mjs).
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ses:SendRawEmail
+              Resource: '*'
         - Statement:
             - Effect: Allow
               Action:
