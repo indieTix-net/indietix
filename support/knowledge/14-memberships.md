@@ -37,7 +37,7 @@ Open any member to change their details, status or paid-through date, and to see
 The pass is a PDF like a ticket, made from your ticket design, with the member's name, plan and QR code on it. It has no dates, so it stays the same for as long as they're a member: a renewal needs no new pass.
 
 - **Email:** the PDF is attached, with what the plan covers and how to use it at the door. It comes from your **Sender email** (Client Settings).
-- **Text:** a link to the pass, only when texting is on for your venue and the member's phone has agreed to texts from you (for example, by opting in for a ticket). Otherwise it goes by email only.
+- **Text:** a link to the pass, only when texting is on for your venue and the member's phone has agreed to texts from you (for example, by opting in for a ticket). Otherwise it goes by email only, and the email has a **Prefer text?** link, the same one ticket emails have. When the member opens it and agrees to texts, the pass is texted to them right away, and their phone is saved on the pass.
 - **Square members** get it automatically within 15 minutes of buying (or right away with **Sync now from Square**). If it can't be sent, IndieTix tries again at the next two syncs, then leaves it for you.
 - **Members added by hand:** choose **Send pass** on their record.
 - The record shows when the pass was last sent and how. Choose **Resend pass** if they lost it or changed their email.

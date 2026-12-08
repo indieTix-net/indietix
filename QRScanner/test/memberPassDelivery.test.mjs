@@ -22,7 +22,8 @@ async function blankTemplate(width, height) {
 before(async () => {
   ctx = await startTestServer({ clientConfig: {
     MEMBERSHIPS_ENABLED: 'true', SQUARE_ACCESS_TOKEN: 'sq-token', SENDER_EMAIL: 'tickets@example.com',
-    SEND_SMS: 'true', SMS_ORIGINATION_NUMBER: '+15559998888'
+    SEND_SMS: 'true', SMS_ORIGINATION_NUMBER: '+15559998888',
+    STATIC_WEBSITE_URL: 'https://venue.example.com'
   } });
 });
 after(async () => { await stopTestServer(ctx); });
@@ -57,6 +58,8 @@ const consent = async (phone) => {
   const c = await ctx.pgClient.query(`INSERT INTO "Customer" ("PhoneNumber") VALUES ($1) RETURNING "ID"`, [phone]);
   await ctx.pgClient.query(`INSERT INTO "SmsConsent" ("CustomerID", "PhoneNumber", "Status", "OptInMethod", "ConsentText") VALUES ($1, $2, 'active', 'web_initial', 'I agree')`, [c.rows[0].ID, phone]);
 };
+// The email body is quoted-printable: undo its soft line breaks and =3D.
+const unwrap = (raw) => raw.replace(/=\r?\n/g, '').replace(/=3D/g, '=');
 const passRow = async (id) => (await ctx.pgClient.query(`SELECT * FROM "MemberPass" WHERE "ID" = $1`, [id])).rows[0];
 
 test('Send pass: the PDF by email, and a link to the text version by text when the phone agreed to texts', async () => {
@@ -71,6 +74,7 @@ test('Send pass: the PDF by email, and a link to the text version by text when t
   assert.match(emails[0], /Subject: Your Test Venue member pass/);
   assert.match(emails[0], /Member-Pass\.pdf/);
   assert.match(emails[0], /Movies, 2 admissions per month, guest allowed with you/);
+  assert.doesNotMatch(unwrap(emails[0]), /Prefer text/, 'no text offer when the pass was texted');
 
   assert.deepEqual(stored, [`tickets-out/QR-Ticket-${pass.qrCode}-sms.pdf`], 'the text version is stored where texted tickets are');
   assert.equal(texts.length, 1);
@@ -139,4 +143,56 @@ test('a new Square member gets the pass after the sync, once; failing sends stop
   for (let i = 0; i < 4; i++) await call('POST', '/api/memberships/sync');
   const [row] = (await ctx.pgClient.query(`SELECT * FROM "MemberPass"`)).rows;
   assert.deepEqual([row.PassSendTries, row.PassSentAt], [3, null]);
+});
+
+test('"Prefer text?": the email links the opt-in page; agreeing there texts the pass, first phone only', async () => {
+  const pass = await addMember({ holderEmail: 'ada@example.com' });
+  const r = await call('POST', `/api/memberships/passes/${pass.id}/send`);
+  assert.equal(r.json.via, 'email');
+  const m = /Prefer text\? Get your pass on your phone instead: https:\/\/venue\.example\.com\/opt-in\/([A-Za-z0-9_-]+)\?client=([A-Za-z0-9]+)/.exec(unwrap(emails[0]));
+  assert.ok(m, 'the email has the opt-in link');
+  const [, token, client] = m;
+  assert.equal((await passRow(pass.id)).OptInToken, token);
+
+  // Resending keeps the same link.
+  await call('POST', `/api/memberships/passes/${pass.id}/send`);
+  assert.match(unwrap(emails[1]), new RegExp(`/opt-in/${token}\\?`));
+
+  const info = await ctx.request('GET', `/api/public/opt-in?token=${token}&client=${client}`);
+  assert.equal(info.status, 200, JSON.stringify(info.json));
+  assert.equal(info.json.consentState, 'new');
+  assert.deepEqual(info.json.tickets, [{ name: 'Member pass: Movie Club', dateLabel: '' }]);
+
+  const agreed = await ctx.request('POST', '/api/public/opt-in', { body: { token, clientId: client, phone: '785-555-0142', consentText: 'I agree' } });
+  assert.equal(agreed.status, 200, JSON.stringify(agreed.json));
+  assert.equal(agreed.json.ticketsSent, 1);
+  assert.equal(texts.length, 1);
+  assert.equal(texts[0].DestinationPhoneNumber, PHONE);
+  assert.match(texts[0].MessageBody, /member pass \(Movie Club\)/);
+  const consentRows = (await ctx.pgClient.query(`SELECT * FROM "SmsConsent" WHERE "PhoneNumber" = $1`, [PHONE])).rows;
+  assert.deepEqual(consentRows.map((c) => [c.Status, c.OptInMethod]), [['active', 'web_initial']]);
+  const row = await passRow(pass.id);
+  assert.deepEqual([row.HolderPhone, row.PassSentVia, row.OptInClaimedByPhone], [PHONE, 'email+text', PHONE]);
+  assert.ok(row.CustomerID);
+
+  const other = await ctx.request('POST', '/api/public/opt-in', { body: { token, clientId: client, phone: '785-555-0199', consentText: 'I agree' } });
+  assert.equal(other.status, 409);
+  assert.equal(texts.length, 1);
+
+  // Coming back to the link with consent on file texts it again.
+  const back = await ctx.request('GET', `/api/public/opt-in?token=${token}&client=${client}`);
+  assert.equal(back.json.consentState, 'active');
+  assert.equal(texts.length, 2);
+});
+
+test('no "Prefer text?" when texting is off for the venue', async () => {
+  await ctx.pgClient.query(`UPDATE "Client" SET "configuration" = jsonb_set("configuration"::jsonb, '{SEND_SMS}', '"false"')::json`);
+  try {
+    const pass = await addMember({ holderEmail: 'ada@example.com' });
+    await call('POST', `/api/memberships/passes/${pass.id}/send`);
+    assert.doesNotMatch(unwrap(emails[0]), /Prefer text/);
+    assert.equal((await passRow(pass.id)).OptInToken, null);
+  } finally {
+    await ctx.pgClient.query(`UPDATE "Client" SET "configuration" = jsonb_set("configuration"::jsonb, '{SEND_SMS}', '"true"')::json`);
+  }
 });

@@ -1484,6 +1484,11 @@ CREATE INDEX IF NOT EXISTS "MemberPass_CustomerID_idx" ON public."MemberPass" ("
 ALTER TABLE public."MemberPass" ADD COLUMN IF NOT EXISTS "PassSentAt" TIMESTAMP WITHOUT TIME ZONE;
 ALTER TABLE public."MemberPass" ADD COLUMN IF NOT EXISTS "PassSentVia" VARCHAR(20);
 ALTER TABLE public."MemberPass" ADD COLUMN IF NOT EXISTS "PassSendTries" INTEGER NOT NULL DEFAULT 0;
+-- "Prefer text?" link in the pass email: the same opt-in page tickets use,
+-- with a token on the pass (claimed by the first phone, like Order's).
+ALTER TABLE public."MemberPass" ADD COLUMN IF NOT EXISTS "OptInToken" VARCHAR(32);
+ALTER TABLE public."MemberPass" ADD COLUMN IF NOT EXISTS "OptInClaimedByPhone" VARCHAR(20);
+CREATE UNIQUE INDEX IF NOT EXISTS "MemberPass_OptInToken_idx" ON public."MemberPass" ("OptInToken");
 
 CREATE TABLE IF NOT EXISTS public."PassUse" (
   "ID" SERIAL PRIMARY KEY,

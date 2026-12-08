@@ -717,7 +717,8 @@ function buildMemberships(rand, shows, events, customers, now, today, firstTicke
       CancelledAt: Status === 'cancelled' ? sqlTime(toUtc(new Date(today.getTime() - 5 * DAY))) : null,
       CreatedBy: 'manager', CreatedAt: sqlTime(toUtc(starts)), UpdatedAt: sqlTime(toUtc(starts)),
       // Most were sent their pass when added; every third one wasn't yet.
-      PassSentAt: i % 3 === 2 ? null : sqlTime(toUtc(starts)), PassSentVia: i % 3 === 2 ? null : 'email', PassSendTries: 0
+      PassSentAt: i % 3 === 2 ? null : sqlTime(toUtc(starts)), PassSentVia: i % 3 === 2 ? null : 'email', PassSendTries: 0,
+      OptInToken: null, OptInClaimedByPhone: null
     });
   });
 
