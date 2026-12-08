@@ -325,15 +325,22 @@
             } catch (error) { fail(error); }
         });
 
+        // ---- RESERVATIONS: hold a seat at an upcoming showing (paid period only) ----
+        box.appendChild(await reservePanel(pass));
+
         const uses = el('div', 'ms-uses');
-        uses.appendChild(el('h5', null, 'Admissions'));
+        uses.appendChild(el('h5', null, 'Admissions and reservations'));
         if (pass.uses.length === 0) uses.appendChild(el('p', 'text-muted', 'None yet.'));
         for (const u of pass.uses) {
             const row = el('div', `ms-use${u.voidedAt ? ' voided' : ''}`);
-            row.appendChild(el('div', 'ms-use-main', [u.title, u.showing, u.guest ? 'guest' : 'member', u.voidedAt ? `undone by ${u.voidedBy || 'staff'}` : ''].filter(Boolean).join(' · ')));
+            const pending = u.reserved && !u.checkedIn;
+            const state = u.voidedAt ? `undone by ${u.voidedBy || 'staff'}` : (u.reserved ? (u.checkedIn ? 'reserved, checked in' : 'reserved') : '');
+            row.appendChild(el('div', 'ms-use-main', [u.title, u.showing, u.guest ? 'guest' : 'member', state].filter(Boolean).join(' · ')));
             if (!u.voidedAt) {
-                row.appendChild(button('Undo', 'btn-outline-danger', async () => {
-                    const ok = await UIDialogs.showConfirm({ title: 'Undo this admission?', message: 'The admission goes back to the member and its $0 ticket is cancelled.', confirmText: 'Undo admission', danger: true });
+                row.appendChild(button(pending ? 'Cancel reservation' : 'Undo', 'btn-outline-danger', async () => {
+                    const ok = await UIDialogs.showConfirm(pending
+                        ? { title: 'Cancel this reservation?', message: 'Reservations are final for members; only the main login can cancel one. The admission goes back to the member and the seat is released.', confirmText: 'Cancel reservation', danger: true }
+                        : { title: 'Undo this admission?', message: 'The admission goes back to the member and its $0 ticket is cancelled.', confirmText: 'Undo admission', danger: true });
                     if (!ok) return;
                     try { await api('POST', `/api/memberships/uses/${u.id}/void`); await openPass(pass.id); } catch (error) { fail(error); }
                 }));
@@ -342,6 +349,76 @@
         }
         box.appendChild(uses);
         box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    // The upcoming showings this member can reserve, as a short form under
+    // their record. The server re-checks everything (seats, admissions,
+    // paid period) when Reserve is pressed.
+    const showingWords = (s) => {
+        const notes = [];
+        if (s.reservedMember || s.admittedAt) notes.push('already reserved');
+        else if (s.blocked) notes.push(s.blocked);
+        else if (s.seatsLeft !== null && s.seatsLeft < 1) notes.push('sold out');
+        else {
+            if (s.seatsLeft !== null) notes.push(`${s.seatsLeft} seat${s.seatsLeft === 1 ? '' : 's'} left`);
+            notes.push(`${s.remaining} admission${s.remaining === 1 ? '' : 's'} left that period`);
+        }
+        return `${s.title} · ${s.label}${notes.length ? ` (${notes.join(', ')})` : ''}`;
+    };
+    async function reservePanel(pass) {
+        const panel = el('div', 'ms-reserve');
+        panel.appendChild(el('h5', null, 'Reserve a seat'));
+        let data;
+        try { data = await api('GET', `/api/memberships/passes/${pass.id}/reservable`); } catch (error) {
+            panel.appendChild(el('p', 'text-muted', error.message));
+            return panel;
+        }
+        if (data.problem) { panel.appendChild(el('p', 'text-muted', `Can't reserve: ${data.problem.message}.`)); return panel; }
+        const open = data.showings.filter((s) => !s.blocked && !s.reservedMember && !s.admittedAt && !(s.seatsLeft !== null && s.seatsLeft < 1) && s.remaining > 0);
+        if (open.length === 0) {
+            panel.appendChild(el('p', 'text-muted', `No showings to reserve through ${dateWords(data.member.paidThrough)} (paid through).`));
+            return panel;
+        }
+        const row = el('div', 'ms-reserve-row');
+        const select = el('select', 'form-select form-select-sm');
+        select.setAttribute('aria-label', 'Showing to reserve');
+        for (const s of data.showings) {
+            const o = el('option', null, showingWords(s));
+            o.value = s.id;
+            o.disabled = !open.includes(s);
+            select.appendChild(o);
+        }
+        select.value = String(open[0].id);
+        row.appendChild(select);
+        let guestBox = null;
+        if (data.member.guestsAllowed) {
+            const label = el('label', 'ms-reserve-guest');
+            guestBox = el('input');
+            guestBox.type = 'checkbox';
+            label.appendChild(guestBox);
+            label.appendChild(document.createTextNode(' With a guest'));
+            row.appendChild(label);
+        }
+        const go = button('Reserve', 'btn-primary', async () => {
+            const s = data.showings.find((x) => String(x.id) === select.value);
+            const guest = Boolean(guestBox && guestBox.checked);
+            const ok = await UIDialogs.showConfirm({
+                title: 'Reserve this showing?',
+                message: `${s.title}, ${s.label}, for ${pass.holderName}${guest ? ' and a guest' : ''}. This uses ${guest ? 'two admissions' : 'one admission'} now, and reservations are final.`,
+                confirmText: 'Reserve'
+            });
+            if (!ok) return;
+            go.disabled = true;
+            try {
+                const r = await api('POST', `/api/memberships/passes/${pass.id}/reservations`, { showingId: s.id, guest });
+                await UIDialogs.showMessage({ type: 'success', title: 'Reserved', message: `${r.showing.title}, ${r.showing.label}${guest ? ', with a guest' : ''}. ${r.emailed ? `Confirmation emailed to ${pass.holderEmail}.` : 'No confirmation email (no email on file, or no sender email set).'}` });
+                await openPass(pass.id);
+            } catch (error) { fail(error); } finally { go.disabled = false; }
+        });
+        row.appendChild(go);
+        panel.appendChild(row);
+        panel.appendChild(el('p', 'text-muted small', `Members can also reserve themselves from the link in their pass email. Only showings through ${dateWords(data.member.paidThrough)} (paid through).`));
+        return panel;
     }
 
     Promise.all([loadPlans(), loadPasses()]).catch(fail);

@@ -24,3 +24,9 @@
 .ms-use { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 6px 0; border-bottom: 1px solid rgba(127, 127, 127, 0.2); }
 .ms-use.voided { opacity: 0.55; text-decoration: line-through; }
 .ms-use-main { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+
+/* Reserve a seat (member record) */
+.ms-reserve { margin-top: 1.25rem; }
+.ms-reserve-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.ms-reserve-row select { flex: 1 1 18rem; min-width: 0; }
+.ms-reserve-guest { display: inline-flex; align-items: center; gap: 0.35rem; margin: 0; white-space: nowrap; }

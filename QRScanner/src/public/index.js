@@ -123,7 +123,9 @@ document.addEventListener('DOMContentLoaded', function() {
   // shows the member's name (so a shared screenshot is easy to spot), the
   // admissions left, and a button per showing near now. "Admit" (or
   // "Admit + guest") makes the $0 Member ticket(s); showings the pass
-  // can't be used for are listed with the reason.
+  // can't be used for are listed with the reason. A showing the member
+  // reserved says so; admitting checks the reserved ticket(s) in and spends
+  // nothing more.
   const isMemberPass = (code) => typeof code === 'string' && code.startsWith('MP-');
   const memberLine = (m) => [m.name, m.planName, m.remaining !== undefined ? `${m.remaining} left` : ''].filter(Boolean).join(' \u00b7 ');
   const resetReader = () => {
@@ -134,7 +136,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const ok = data.returnStatus === 'successful_member_checkin';
     const already = data.returnStatus === 'member_already_admitted';
     let text;
-    if (ok) text = `Member admitted${data.guest ? ' with a guest' : ''}: ${data.member.name} \u00b7 ${ticketLine(data)}${data.member.remaining !== undefined ? ` \u00b7 ${data.member.remaining} left` : ''}`;
+    if (ok) text = `${data.fromReservation ? 'Reservation checked in' : 'Member admitted'}${data.guest ? ' with a guest' : ''}: ${data.member.name} \u00b7 ${ticketLine(data)}${data.member.remaining !== undefined ? ` \u00b7 ${data.member.remaining} left` : ''}`;
     else if (already) text = `Already admitted ${checkedInByText({ checkedInAt: data.admittedAt })}: ${data.member.name} \u00b7 ${ticketLine(data)} (nothing used)`;
     else text = `${data.member && data.member.name ? data.member.name + ': ' : ''}${data.message || 'Member pass not accepted'}`;
     const kind = ok ? 'success' : already ? 'warning' : 'error';
@@ -177,30 +179,41 @@ document.addEventListener('DOMContentLoaded', function() {
       const label = document.createElement('div');
       label.className = 'member-showing-label';
       const seats = s.seatsLeft === null ? '' : ` \u00b7 ${s.seatsLeft} seat${s.seatsLeft === 1 ? '' : 's'} left`;
-      label.textContent = `${s.title} \u00b7 ${s.label}${seats}`;
+      const reservedWords = s.reservedMember ? ` \u00b7 RESERVED${s.reservedGuest ? ' + guest' : ''}` : (s.reservedGuest ? ' \u00b7 guest reserved' : '');
+      label.textContent = `${s.title} \u00b7 ${s.label}${seats}${reservedWords}`;
       row.appendChild(label);
       if (s.blocked) {
         const why = document.createElement('div');
         why.className = 'member-showing-blocked';
         why.textContent = s.blocked;
         row.appendChild(why);
-      } else if (s.admittedAt) {
+      } else if (s.admittedAt && !s.reservedGuest) {
         const why = document.createElement('div');
         why.className = 'member-showing-blocked';
         why.textContent = `Already admitted ${checkedInByText({ checkedInAt: s.admittedAt })}`;
         row.appendChild(why);
+      } else if (s.admittedAt) {
+        // The member is in; their reserved guest comes now.
+        const guest = document.createElement('button');
+        guest.textContent = 'Admit reserved guest';
+        guest.className = 'action-button check-in-button';
+        guest.onclick = async () => { done(); await sendMemberScan(qrCode, { showingId: s.id, guest: true }, { auto }); };
+        row.appendChild(guest);
       } else {
+        // Reserved tickets are already paid for: only new admissions need what's left.
+        const memberCost = s.reservedMember ? 0 : 1;
+        const guestCost = s.reservedGuest ? 0 : 1;
         const admit = document.createElement('button');
-        admit.textContent = 'Admit';
+        admit.textContent = s.reservedMember ? 'Check in reservation' : 'Admit';
         admit.className = 'action-button check-in-button';
-        admit.disabled = m.remaining < 1;
+        admit.disabled = m.remaining < memberCost;
         admit.onclick = async () => { done(); await sendMemberScan(qrCode, { showingId: s.id, guest: false }, { auto }); };
         row.appendChild(admit);
-        if (m.guestsAllowed && !s.guestAdmitted) {
+        if ((m.guestsAllowed || s.reservedGuest) && !s.guestAdmitted) {
           const guest = document.createElement('button');
-          guest.textContent = 'Admit + guest';
+          guest.textContent = s.reservedMember ? (s.reservedGuest ? 'Check in reservation + guest' : 'Check in + guest') : 'Admit + guest';
           guest.className = 'action-button check-in-button';
-          guest.disabled = m.remaining < 2;
+          guest.disabled = m.remaining < memberCost + guestCost;
           guest.onclick = async () => { done(); await sendMemberScan(qrCode, { showingId: s.id, guest: true }, { auto }); };
           row.appendChild(guest);
         }

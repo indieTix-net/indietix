@@ -1,0 +1,14 @@
+/* member-reserve.css: the members' Reserve a seat page (with opt-in.css's layout). */
+
+.mr-list { display: flex; flex-direction: column; gap: 0.5rem; }
+.mr-day { font-weight: 600; margin: 0.75rem 0 0.1rem; }
+.mr-show {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
+    padding: 0.6rem 0.75rem; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px;
+}
+.mr-show-text { flex: 1 1 12rem; min-width: 0; }
+.mr-show-title { font-weight: 600; overflow-wrap: anywhere; }
+.mr-show-note { font-size: 0.875rem; opacity: 0.8; }
+.mr-show-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.mr-show.is-reserved { border-color: #2e7d32; }
+.mr-show.is-reserved .mr-show-note { color: #2e7d32; opacity: 1; font-weight: 600; }

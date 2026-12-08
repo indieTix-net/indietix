@@ -29,8 +29,8 @@ import { buildEventPages, EVENT_PAGES_FOLDER } from './utils/event-pages.mjs';
 import { boxOfficeFileNames, buildRtsCsv, buildEborXml } from './utils/box-office-files.mjs';
 import { buildZip } from './utils/zip.mjs';
 import { listSquareSubscriptionPlans, syncSquareMemberships } from './utils/membership-sync.mjs';
-import { sendMemberPass, sendPendingPasses, findPassByOptInToken, textPassNow } from './utils/member-pass-delivery.mjs';
-import { MembershipError, PASS_STATUSES, parseGraceDays, parseReportValue, listPlans, createPlan, updatePlan, listPasses, createPass, getPass, updatePass, findPassByCode, memberAtDoor, admitMember, voidPassUse } from './utils/memberships.mjs';
+import { sendMemberPass, sendPendingPasses, findPassByOptInToken, textPassNow, reservationEmail, reserveLink } from './utils/member-pass-delivery.mjs';
+import { MembershipError, PASS_STATUSES, parseGraceDays, parseReportValue, listPlans, createPlan, updatePlan, listPasses, createPass, getPass, updatePass, findPassByCode, memberAtDoor, admitMember, voidPassUse, reservableShowings, reserveShowing, checkReserveToken } from './utils/memberships.mjs';
 import { parseShowtimeLabel, createDraftEvent, publishEventLinks, discardDraftEvent, validateRoomCapacity, ShowtimeError, listEvents, getEventWithShowings, addShowing, editShowing, setShowingSeats, cancelShowing, importFromSquare, getEventDetails, editEventDetails, deleteEvent, showingsForTickets, syncShowingSales, readShowtimeSeats, loadPublicEvents, setPublicListing } from './utils/native-events.mjs';
 import { normalizeSubject, findSubjectRecords, previewRecords, exportRecords, redactRecords, subjectFingerprint, summarizeRecords } from './utils/privacy-requests.mjs';
 import { sendSms, buildMessageBody, normalizeToE164, maskForDisplay } from 'sms-utils';
@@ -2154,7 +2154,7 @@ async function memberPassCheckin(pool, req, pass, source) {
     for (const t of result.tickets) {
       await logCheckIn(pool, req, { ticketId: t.id, action: 'check_in', result: 'successful_member_checkin', source });
     }
-    return { returnStatus: 'successful_member_checkin', member: result.member, admitted: result.tickets.length, guest: result.tickets.length > 1, productName: result.showing.title, showtime: result.showing.label, location: result.showing.venue, isMemberPass: true };
+    return { returnStatus: 'successful_member_checkin', member: result.member, admitted: result.tickets.length, guest: result.tickets.some((t) => t.guest), fromReservation: Boolean(result.fromReservation), productName: result.showing.title, showtime: result.showing.label, location: result.showing.venue, isMemberPass: true };
   } catch (error) {
     if (error instanceof MembershipError) return { returnStatus: 'failed_member_pass', message: error.message, ...(error.extra || {}), isMemberPass: true };
     throw error;
@@ -2258,7 +2258,7 @@ function passDeliveryDeps(config, clientId, pool) {
 app.post('/api/memberships/passes/:id/send', requireAuth, MEMBER_PERMS, (req, res) =>
   withMembershipPool(req, res, async (pool, config) => {
     if (!membershipsOn(config)) throw new MembershipError(409, 'Memberships are turned off');
-    const result = await sendMemberPass(pool, idParam(req.params.id), passDeliveryDeps(config, req.user.username, pool));
+    const result = await sendMemberPass(pool, idParam(req.params.id), passDeliveryDeps(config, req.user.dbName, pool));
     if (!result.via) {
       const textWords = { sms_disabled: 'texting is off for this venue', no_consent: 'this phone hasn\'t agreed to texts from the venue' }[result.textReason];
       throw new MembershipError(502, result.emailError || (textWords ? `Not sent: ${textWords}, and there's no email to send it to` : 'The pass couldn\'t be sent'), { textReason: result.textReason });
@@ -2267,7 +2267,108 @@ app.post('/api/memberships/passes/:id/send', requireAuth, MEMBER_PERMS, (req, re
   }));
 
 app.post('/api/memberships/uses/:id/void', requireAuth, MEMBER_PERMS, (req, res) =>
-  withMembershipPool(req, res, async (pool) => voidPassUse(pool, idParam(req.params.id), req.user?.username || 'Main login')));
+  withMembershipPool(req, res, async (pool) => {
+    const useId = idParam(req.params.id);
+    // Reservations are final: only the main login can undo one that
+    // hasn't been used at the door yet.
+    const use = (await pool.query(`SELECT u."Reserved", q."CheckedIn" FROM "PassUse" u LEFT JOIN "QRCodeProduct" q ON q."ID" = u."QRCodeProductID" WHERE u."ID" = $1`, [useId])).rows[0];
+    if (use && use.Reserved && !use.CheckedIn && req.user?.userType !== 'client') {
+      throw new MembershipError(403, 'Only the main login can undo a reservation');
+    }
+    const result = await voidPassUse(pool, useId, req.user?.username || 'Main login');
+    if (result.ticketId) await syncShowingsAfterTicketChange(pool, { ticketIds: [result.ticketId] });
+    return result;
+  }));
+
+// ---- MEMBER RESERVATIONS ----
+// Staff reserve from the member's record; the member reserves from the
+// link in their pass email (public, signed per pass; see RESERVATIONS in
+// utils/memberships.mjs). Both send a confirmation email, and the seats
+// count at once: with ENFORCE_CAPACITY on, a showing they fill comes off
+// Square like any sale.
+const reserveOpts = (config, user) => ({
+  nowText: venueWallClockNow(), graceDays: parseGraceDays(config.MEMBER_GRACE_DAYS),
+  reportValueDefault: config.MEMBER_REPORT_VALUE, location: config.SQUARE_LOCATION_ID, user
+});
+async function reserveAndConfirm(pool, config, clientId, passId, body, user) {
+  const showingId = Number(body?.showingId);
+  if (!Number.isInteger(showingId) || showingId < 1) throw new MembershipError(400, 'Choose a showing');
+  const guest = body?.guest === true;
+  const result = await reserveShowing(pool, passId, showingId, guest, reserveOpts(config, user));
+  const showtimes = await syncShowingsAfterTicketChange(pool, { ticketIds: result.tickets.map((t) => t.id) });
+  let emailed = false;
+  if (result.member.email && config.SENDER_EMAIL) {
+    try {
+      const deps = passDeliveryDeps(config, clientId, pool);
+      const { subject, text } = reservationEmail({
+        holderName: result.member.name, venueName: config.WEB_HEADER_COMPANY || 'the venue', title: result.showing.title,
+        label: result.showing.label, guest, reserveUrl: reserveLink(deps.config, clientId, passId)
+      });
+      await deps.sendEmail({ to: result.member.email, subject, text, attachments: [] });
+      emailed = true;
+    } catch (error) {
+      console.error(`Reservation ${passId}/${showingId}: confirmation email failed:`, error.message);
+    }
+  }
+  return {
+    success: true, emailed, guest, remaining: result.member.remaining, showtimes,
+    showing: { id: result.showing.id, title: result.showing.title, label: result.showing.label, startsAt: result.showing.startsAt }
+  };
+}
+
+app.get('/api/memberships/passes/:id/reservable', requireAuth, MEMBER_PERMS, (req, res) =>
+  withMembershipPool(req, res, async (pool, config) => {
+    if (!membershipsOn(config)) throw new MembershipError(409, 'Memberships are turned off');
+    return reservableShowings(pool, idParam(req.params.id), reserveOpts(config));
+  }));
+app.post('/api/memberships/passes/:id/reservations', requireAuth, MEMBER_PERMS, (req, res) =>
+  withMembershipPool(req, res, async (pool, config) => {
+    if (!membershipsOn(config)) throw new MembershipError(409, 'Memberships are turned off');
+    return reserveAndConfirm(pool, config, req.user.dbName, idParam(req.params.id), req.body, memberUser(req));
+  }));
+
+// The member's page (member-reserve.html). No login: the client ID, pass
+// ID and the pass's signed token in the link are the key.
+async function withPublicReservePool(req, res, src, work) {
+  const clientId = String(src.client || '');
+  const passId = Number(src.pass);
+  if (!/^[A-Za-z0-9]+$/.test(clientId) || !Number.isInteger(passId) || passId < 1 || typeof src.t !== 'string' || src.t.length > 64) {
+    return res.status(400).json({ error: 'This reservation link isn\'t complete' });
+  }
+  let pool;
+  try {
+    pool = await createClientDbConnection(clientId);
+    const config = await venueConfig(pool);
+    if (!checkReserveToken(config.JWT_SECRET, passId, src.t)) return res.status(404).json({ error: 'This reservation link isn\'t valid' });
+    if (!membershipsOn(config)) return res.status(409).json({ error: 'Memberships are turned off at this venue' });
+    res.json(await work(pool, config, clientId, passId));
+  } catch (error) {
+    if (error instanceof MembershipError) return res.status(error.status).json({ ...(error.extra || {}), error: error.message });
+    console.error('Member reservation (public) error:', error.message);
+    res.status(500).json({ error: 'Something went wrong. Please try again in a moment.' });
+  } finally {
+    if (pool) await pool.end().catch(() => {});
+  }
+}
+app.get('/api/public/member-reserve', (req, res) =>
+  withPublicReservePool(req, res, req.query, async (pool, config, clientId, passId) => {
+    const r = await reservableShowings(pool, passId, reserveOpts(config));
+    const first = String(r.member.name || '').trim().split(/\s+/)[0] || '';
+    return {
+      venueName: config.WEB_HEADER_COMPANY || null,
+      member: { firstName: first, planName: r.member.planName, allowanceText: r.member.allowanceText, guestsAllowed: r.member.guestsAllowed, paidThrough: r.member.paidThrough },
+      problem: r.problem || null,
+      showings: r.showings.map((s) => ({
+        id: s.id, title: s.title, label: s.label, startsAt: s.startsAt, kind: s.kind, blocked: s.blocked,
+        soldOut: s.seatsLeft !== null && s.seatsLeft < 1, seatsLeft: s.seatsLeft, remaining: s.remaining,
+        reserved: Boolean(s.reservedMember || s.admittedAt), guestReserved: Boolean(s.reservedGuest || s.guestAdmitted)
+      }))
+    };
+  }));
+app.post('/api/public/member-reserve', (req, res) =>
+  withPublicReservePool(req, res, req.body || {}, (pool, config, clientId, passId) =>
+    reserveAndConfirm(pool, config, clientId, passId, req.body, { userType: 'member', userId: null })));
+// ---- END MEMBER RESERVATIONS ----
 
 // Per-event pass settings on the Showtimes page: whether passes work for
 // this event, and the value a member admission reports to distributors.
@@ -2321,7 +2422,7 @@ app.post('/api/memberships/sync', requireAuth, MEMBER_PERMS, (req, res) =>
       throw new MembershipError(502, 'Could not read subscriptions from Square. Try again in a minute.');
     }
     // New Square members get their pass (see MEMBER PASS DELIVERY).
-    return { ...result, passes: await sendPendingPasses(pool, passDeliveryDeps(config, req.user.username, pool)) };
+    return { ...result, passes: await sendPendingPasses(pool, passDeliveryDeps(config, req.user.dbName, pool)) };
   }));
 
 // Every venue database: the credentials secrets under indieTix/rds/clients/
