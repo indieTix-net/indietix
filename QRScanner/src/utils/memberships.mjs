@@ -187,7 +187,8 @@ const passOut = (p) => ({
   id: p.ID, planId: p.PlanID, planName: p.PlanName, holderName: p.HolderName, holderEmail: p.HolderEmail || '',
   holderPhone: p.HolderPhone || '', qrCode: p.QRCode, status: p.Status, startsOn: String(p.StartsOn).slice(0, 10),
   paidThrough: String(p.PaidThrough).slice(0, 10), graceUntil: p.GraceUntil ? String(p.GraceUntil).slice(0, 10) : null,
-  source: p.Source, notes: p.Notes || '', customerId: p.CustomerID, createdAt: p.CreatedAt
+  source: p.Source, notes: p.Notes || '', customerId: p.CustomerID, createdAt: p.CreatedAt,
+  passSentAt: p.PassSentAt || null, passSentVia: p.PassSentVia || null
 });
 
 const PASS_SELECT = `SELECT m.*, m."StartsOn"::text AS "StartsOn", m."PaidThrough"::text AS "PaidThrough", m."GraceUntil"::text AS "GraceUntil", p."Name" AS "PlanName"

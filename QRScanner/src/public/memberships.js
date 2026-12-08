@@ -32,6 +32,10 @@
         if (text !== undefined && text !== null) node.textContent = text;
         return node;
     }
+    const TEXT_REASONS = {
+        sms_disabled: 'Not texted: texting is off for this venue.',
+        no_consent: 'Not texted: this phone hasn\'t agreed to texts from the venue.'
+    };
     function button(label, className, onClick) {
         const b = el('button', `btn btn-sm ${className}`, label);
         b.type = 'button';
@@ -197,7 +201,8 @@
         e.target.disabled = true;
         try {
             const r = await api('POST', '/api/memberships/sync');
-            const words = r.skipped ? r.skipped : `${r.created} new, ${r.updated} updated, ${r.unchanged} unchanged`;
+            const sent = r.passes && r.passes.sent ? `; ${r.passes.sent} pass${r.passes.sent === 1 ? '' : 'es'} sent` : '';
+            const words = r.skipped ? r.skipped : `${r.created} new, ${r.updated} updated, ${r.unchanged} unchanged${sent}`;
             await UIDialogs.showMessage({ type: 'success', title: 'Synced with Square', message: `Members from Square subscriptions: ${words}.` });
             await Promise.all([loadPasses(), loadPlans()]);
         } catch (error) { fail(error); } finally { e.target.disabled = false; }
@@ -254,7 +259,25 @@
             a.download = `member-pass-${pass.holderName.replace(/[^A-Za-z0-9]+/g, '-')}.png`;
             a.click();
         }));
+        // ---- PASS DELIVERY: email (PDF) + text when they've agreed to texts ----
+        const sendButton = button(pass.passSentAt ? 'Resend pass' : 'Send pass', 'btn-outline-primary', async () => {
+            sendButton.disabled = true;
+            try {
+                const r = await api('POST', `/api/memberships/passes/${pass.id}/send`);
+                const how = [r.emailed && `emailed to ${pass.holderEmail}`, r.texted && `texted to ${pass.holderPhone}`].filter(Boolean).join(' and ');
+                const notes = [];
+                if (r.emailError) notes.push(`Not emailed: ${r.emailError}.`);
+                if (pass.holderPhone && !r.texted) notes.push(TEXT_REASONS[r.textReason] || 'Not texted.');
+                await UIDialogs.showMessage({ type: 'success', title: 'Pass sent', message: `The pass was ${how}.`, details: notes.join(' ') || undefined });
+                openPass(pass.id);
+            } catch (error) { fail(error); } finally { sendButton.disabled = false; }
+        });
+        if (!pass.holderEmail && !pass.holderPhone) sendButton.disabled = true;
+        dl.appendChild(sendButton);
         qrBox.appendChild(dl);
+        qrBox.appendChild(el('p', 'text-muted ms-sent', pass.passSentAt
+            ? `Sent ${new Date(pass.passSentAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} by ${pass.passSentVia === 'email+text' ? 'email and text' : pass.passSentVia}`
+            : (pass.holderEmail || pass.holderPhone ? 'Pass not sent yet' : 'Add an email or phone to send the pass')));
         grid.appendChild(qrBox);
 
         const fields = el('div', 'ms-detail-fields');

@@ -29,6 +29,7 @@ import { buildEventPages, EVENT_PAGES_FOLDER } from './utils/event-pages.mjs';
 import { boxOfficeFileNames, buildRtsCsv, buildEborXml } from './utils/box-office-files.mjs';
 import { buildZip } from './utils/zip.mjs';
 import { listSquareSubscriptionPlans, syncSquareMemberships } from './utils/membership-sync.mjs';
+import { sendMemberPass, sendPendingPasses, findPassByOptInToken, textPassNow } from './utils/member-pass-delivery.mjs';
 import { MembershipError, PASS_STATUSES, parseGraceDays, parseReportValue, listPlans, createPlan, updatePlan, listPasses, createPass, getPass, updatePass, findPassByCode, memberAtDoor, admitMember, voidPassUse } from './utils/memberships.mjs';
 import { parseShowtimeLabel, createDraftEvent, publishEventLinks, discardDraftEvent, validateRoomCapacity, ShowtimeError, listEvents, getEventWithShowings, addShowing, editShowing, setShowingSeats, cancelShowing, importFromSquare, getEventDetails, editEventDetails, deleteEvent, showingsForTickets, syncShowingSales, readShowtimeSeats, loadPublicEvents, setPublicListing } from './utils/native-events.mjs';
 import { normalizeSubject, findSubjectRecords, previewRecords, exportRecords, redactRecords, subjectFingerprint, summarizeRecords } from './utils/privacy-requests.mjs';
@@ -2211,6 +2212,60 @@ app.get('/api/memberships/passes/:id/qr', requireAuth, MEMBER_PERMS, (req, res) 
     const png = await generateQRCode(pass.qrCode);
     return { qrCode: pass.qrCode, dataUrl: `data:image/png;base64,${Buffer.from(png).toString('base64')}` };
   }));
+// ---- MEMBER PASS DELIVERY (utils/member-pass-delivery.mjs) ----
+// The pass PDF uses the venue's ticket templates; the text version is
+// stored where texted tickets are (tickets-out/QR-Ticket-<code>-sms.pdf) so
+// the same short signed link texted tickets get: signed by the ticket
+// signer user (TICKET_SIGNER_*), 7 days, like presignTicketPdf (which sits
+// inside the dashboard route's wrapper further down, out of reach here).
+async function presignPassTextPdf(bucket, key) {
+  const { getSignedUrl } = await import('@aws-sdk/s3-request-presigner');
+  const { S3Client, GetObjectCommand } = await import('@aws-sdk/client-s3');
+  const signer = new S3Client({
+    region: process.env.AWS_REGION,
+    credentials: { accessKeyId: process.env.TICKET_SIGNER_ACCESS_KEY, secretAccessKey: process.env.TICKET_SIGNER_SECRET_KEY }
+  });
+  return getSignedUrl(signer, new GetObjectCommand({ Bucket: bucket, Key: key }), { expiresIn: 604800 });
+}
+function passDeliveryDeps(config, clientId, pool) {
+  const cfg = { ...config, S3_BUCKET_PREFIX: config.S3_BUCKET_PREFIX || globalConfig.S3_BUCKET_PREFIX || 'indietix-' };
+  const bucket = cfg.S3_BUCKET_PREFIX + clientId.toLowerCase();
+  const renderPdf = async (qrCode, info, kind) => {
+    const text = kind === 'text';
+    const key = text ? (cfg.TICKET_SMS_FILENAME || 'ticket_vertical.pdf') : (cfg.TICKET_FILENAME || 'ticket_horizontal.pdf');
+    const orientation = text ? (cfg.TICKET_SMS_ORIENTATION || 'vertical') : (cfg.TICKET_ORIENTATION || 'horizontal');
+    const [qr, template] = await Promise.all([
+      generateQRCode(qrCode),
+      s3.getObject({ Bucket: bucket, Key: key }).promise().then((r) => r.Body)
+    ]);
+    return renderTicketPdf(template, qr, info, orientation);
+  };
+  return {
+    config: cfg,
+    clientId,
+    renderPdf,
+    textLink: async (qrCode, info) => {
+      const pdf = await renderPdf(qrCode, info, 'text');
+      const key = `tickets-out/QR-Ticket-${qrCode}-sms.pdf`;
+      await s3.putObject({ Bucket: bucket, Key: key, Body: Buffer.from(pdf), ContentType: 'application/pdf' }).promise();
+      return presignPassTextPdf(bucket, key);
+    },
+    sendEmail: ({ to, subject, text, attachments }) => sendEmailWithMultipleAttachments(cfg.SENDER_EMAIL, to, subject, text, attachments),
+    sendText: (phone, content) => sendSms({ toPhone: phone, body: buildMessageBody(cfg.SMS_SENDER_BRAND, content), clientConfig: cfg, pool })
+  };
+}
+// "Send pass" / "Resend pass" on a member's record.
+app.post('/api/memberships/passes/:id/send', requireAuth, MEMBER_PERMS, (req, res) =>
+  withMembershipPool(req, res, async (pool, config) => {
+    if (!membershipsOn(config)) throw new MembershipError(409, 'Memberships are turned off');
+    const result = await sendMemberPass(pool, idParam(req.params.id), passDeliveryDeps(config, req.user.username, pool));
+    if (!result.via) {
+      const textWords = { sms_disabled: 'texting is off for this venue', no_consent: 'this phone hasn\'t agreed to texts from the venue' }[result.textReason];
+      throw new MembershipError(502, result.emailError || (textWords ? `Not sent: ${textWords}, and there's no email to send it to` : 'The pass couldn\'t be sent'), { textReason: result.textReason });
+    }
+    return { success: true, ...result };
+  }));
+
 app.post('/api/memberships/uses/:id/void', requireAuth, MEMBER_PERMS, (req, res) =>
   withMembershipPool(req, res, async (pool) => voidPassUse(pool, idParam(req.params.id), req.user?.username || 'Main login')));
 
@@ -2258,12 +2313,15 @@ app.post('/api/memberships/sync', requireAuth, MEMBER_PERMS, (req, res) =>
   withMembershipPool(req, res, async (pool, config) => {
     const problem = squareSyncProblem(config);
     if (problem) throw new MembershipError(409, problem);
+    let result;
     try {
-      return await syncSquareMemberships(pool, squareSyncDeps(config));
+      result = await syncSquareMemberships(pool, squareSyncDeps(config));
     } catch (error) {
       console.error('Membership sync:', error.message);
       throw new MembershipError(502, 'Could not read subscriptions from Square. Try again in a minute.');
     }
+    // New Square members get their pass (see MEMBER PASS DELIVERY).
+    return { ...result, passes: await sendPendingPasses(pool, passDeliveryDeps(config, req.user.username, pool)) };
   }));
 
 // Every venue database: the credentials secrets under indieTix/rds/clients/
@@ -2295,6 +2353,13 @@ export async function syncAllMemberships() {
       const problem = squareSyncProblem(config);
       if (problem) continue;
       results[clientId] = await syncSquareMemberships(pool, squareSyncDeps(config));
+      try {
+        const passes = await sendPendingPasses(pool, passDeliveryDeps(config, clientId, pool));
+        if (passes.sent || passes.notSent) results[clientId].passes = passes;
+      } catch (error) {
+        console.error(`Member passes not sent for ${clientId}:`, error.message);
+        results[clientId].passes = { error: error.message };
+      }
     } catch (error) {
       if (error.code === '42P01' || error.code === '42703') continue; // no membership tables yet
       console.error(`Membership sync failed for ${clientId}:`, error.message);
@@ -2303,7 +2368,7 @@ export async function syncAllMemberships() {
       if (pool) await pool.end().catch(() => {});
     }
   }
-  const changed = Object.entries(results).filter(([, r]) => r.created || r.updated || r.error);
+  const changed = Object.entries(results).filter(([, r]) => r.created || r.updated || r.error || r.passes);
   if (changed.length) console.log(`Membership sync: ${JSON.stringify(Object.fromEntries(changed))}`);
   return { venues: Object.keys(results).length, results };
 }
@@ -9624,6 +9689,106 @@ async function sendTicketSmsForOrder({ pool, clientConfig, clientId, tickets, to
     return { sent: sent, attempted: tickets.length };
 }
 
+// ---- MEMBER PASS OPT-IN ----
+// The pass email's "Prefer text?" link uses this same page and these same
+// routes: a token that isn't an order's is looked up on MemberPass
+// (utils/member-pass-delivery.mjs). Same rules as an order: the first
+// phone claims the token, consent is recorded the same way, then the pass
+// is texted. The page lists "Member pass: <plan>" where tickets would be.
+async function latestConsent(pool, phone) {
+    if (!phone) return null;
+    const r = await pool.query(
+        `SELECT "ID", "Status", "RevokedAt" FROM "SmsConsent" WHERE "PhoneNumber" = $1 ORDER BY "ConsentTimestamp" DESC LIMIT 1`, [phone]);
+    return r.rows[0] || null;
+}
+const passOptInList = (found) => [{ name: `Member pass: ${found.plan ? found.plan.Name : 'membership'}`, dateLabel: '' }];
+
+async function memberPassOptInInfo(pool, clientConfig, clientId, token) {
+    const found = await findPassByOptInToken(pool, token);
+    if (!found) return null;
+    const phone = normalizeToE164(found.pass.HolderPhone);
+    const last = await latestConsent(pool, phone);
+    const consentState = last ? (last.Status === 'active' ? 'active' : 'revoked') : 'new';
+    if (consentState === 'active') {
+        try {
+            await textPassNow(pool, found.pass.ID, phone, passDeliveryDeps(clientConfig, clientId, pool));
+        } catch (err) {
+            console.error('Member pass auto-resend on GET failed:', err.message);
+        }
+    }
+    return {
+        success: true,
+        orderExists: true,
+        consentState,
+        venueName: clientConfig.WEB_HEADER_COMPANY || null,
+        phoneMasked: consentState === 'active' ? maskForDisplay(phone) : null,
+        previousUnsubscribeDate: consentState === 'revoked' && last.RevokedAt
+            ? new Date(last.RevokedAt).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) : null,
+        originationNumberDisplay: clientConfig.SMS_ORIGINATION_NUMBER || null,
+        tickets: passOptInList(found)
+    };
+}
+
+// Returns { status, body } for the POST, or null when the token isn't a pass's.
+async function memberPassOptInSubmit(pool, clientConfig, clientId, token, phone, consentText, req) {
+    const found = await findPassByOptInToken(pool, token);
+    if (!found) return null;
+    const { pass } = found;
+    const claim = await pool.query(
+        `UPDATE "MemberPass" SET "OptInClaimedByPhone" = $1, "UpdatedAt" = CURRENT_TIMESTAMP
+          WHERE "ID" = $2 AND ("OptInClaimedByPhone" IS NULL OR "OptInClaimedByPhone" = $1) RETURNING "ID"`,
+        [phone, pass.ID]);
+    if (claim.rows.length === 0) {
+        console.warn(`Member pass opt-in claim rejected: pass=${pass.ID}, submittedPhone=${phone}`);
+        return { status: 409, body: { success: false, message: 'This pass has already been claimed by a different phone number. If this is a mistake, please contact the venue.' } };
+    }
+    const nameParts = String(pass.HolderName || '').trim().split(/\s+/);
+    const firstName = nameParts.shift() || null;
+    const lastName = nameParts.join(' ') || null;
+    const customer = await pool.query(
+        `INSERT INTO "Customer" ("PhoneNumber", "Email", "FirstName", "LastName", "CreatedDate", "UpdatedDate")
+         VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         ON CONFLICT ("PhoneNumber") DO UPDATE SET
+             "Email"       = COALESCE(EXCLUDED."Email", "Customer"."Email"),
+             "FirstName"   = COALESCE(EXCLUDED."FirstName", "Customer"."FirstName"),
+             "LastName"    = COALESCE(EXCLUDED."LastName", "Customer"."LastName"),
+             "UpdatedDate" = CURRENT_TIMESTAMP
+         RETURNING "ID"`,
+        [phone, pass.HolderEmail || null, firstName, lastName]);
+    const customerId = customer.rows[0].ID;
+    const prior = await latestConsent(pool, phone);
+    const isResubscribe = !!prior && prior.Status === 'revoked';
+    if (!prior || prior.Status !== 'active') {
+        const consentUrl = `${clientConfig.STATIC_WEBSITE_URL}/opt-in/${token}?client=${clientId}`;
+        const inserted = await pool.query(
+            `INSERT INTO "SmsConsent" (
+                "CustomerID", "PhoneNumber", "Status", "OptInMethod",
+                "ConsentText", "ConsentURL", "IPAddress", "UserAgent",
+                "CampaignID", "PreviousConsentID", "ConsentTimestamp", "CreatedDate"
+             ) VALUES ($1, $2, 'active', $3, $4, $5, $6, $7, $8, $9, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+             RETURNING "ID"`,
+            [customerId, phone, isResubscribe ? 'web_resubscribe' : 'web_initial', consentText, consentUrl,
+             getClientIp(req), (req.get('User-Agent') || '').slice(0, 500), clientConfig.SMS_CAMPAIGN_ID || null,
+             isResubscribe ? prior.ID : null]);
+        console.log(`SmsConsent inserted (member pass ${pass.ID}): ID=${inserted.rows[0].ID}, phone=${phone}`);
+    }
+    if (!pass.CustomerID) {
+        await pool.query(`UPDATE "MemberPass" SET "CustomerID" = $1 WHERE "ID" = $2 AND "CustomerID" IS NULL`, [customerId, pass.ID]);
+    }
+    let sent = 0;
+    try {
+        const r = await textPassNow(pool, pass.ID, phone, passDeliveryDeps(clientConfig, clientId, pool));
+        if (r.sent) sent = 1; else console.log(`Member pass ${pass.ID} text not sent: ${r.reason}`);
+    } catch (err) {
+        console.error(`Member pass ${pass.ID} text failed:`, err.message);
+    }
+    return { status: 200, body: {
+        success: true, phoneMasked: maskForDisplay(phone), ticketsSent: sent, ticketsAttempted: 1,
+        ...(prior && prior.Status === 'active' ? { idempotent: true } : { resubscribe: isResubscribe })
+    } };
+}
+// ---- END MEMBER PASS OPT-IN ----
+
 
 // -----------------------------------------------------------------------------
 // GET /api/public/opt-in
@@ -9670,7 +9835,10 @@ app.get('/api/public/opt-in', async (req, res) => {
             [token]
         );
         if (orderResult.rows.length === 0) {
+            // A member pass's "Prefer text?" link (MEMBER PASS OPT-IN).
+            const passInfo = await memberPassOptInInfo(clientPool, clientConfig, clientId, token);
             await clientPool.end();
+            if (passInfo) return res.json(passInfo);
             return res.status(404).json({ success: false, message: 'Order not found' });
         }
         const order = orderResult.rows[0];
@@ -9811,7 +9979,10 @@ app.post('/api/public/opt-in', async (req, res) => {
             [token]
         );
         if (orderResult.rows.length === 0) {
+            // A member pass's "Prefer text?" link (MEMBER PASS OPT-IN).
+            const passResult = await memberPassOptInSubmit(clientPool, clientConfig, clientId, token, normalizedPhone, consentText, req);
             await clientPool.end();
+            if (passResult) return res.status(passResult.status).json(passResult.body);
             return res.status(404).json({ success: false, message: 'Order not found' });
         }
         const order = orderResult.rows[0];

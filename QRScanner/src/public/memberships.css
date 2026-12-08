@@ -16,6 +16,8 @@
 .ms-pager { display: flex; align-items: center; gap: 10px; }
 .ms-detail-grid { display: flex; flex-wrap: wrap; gap: 16px; }
 .ms-qr { text-align: center; }
+.ms-qr .btn { margin: 4px 2px 0; }
+.ms-sent { font-size: 0.85rem; margin: 6px 0 0; }
 .ms-qr img { width: 180px; height: 180px; background: #fff; padding: 8px; border-radius: 8px; }
 .ms-detail-fields { flex: 1 1 260px; min-width: 0; }
 .ms-uses { width: 100%; margin-top: 12px; }

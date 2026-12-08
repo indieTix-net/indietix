@@ -28,9 +28,19 @@ Sell monthly (or longer) memberships: each member gets one pass QR code with a s
 
 1. On **Memberships**, choose **Add member**.
 2. Pick the plan and enter the member's name (required), email and phone, the start date and the **paid through** date.
-3. **Add member**. Their record opens with the pass QR code: choose **Download QR** to send or print it.
+3. **Add member**. Their record opens with the pass QR code. Choose **Send pass** to send it to them (see [Sending the pass](#sending-the-pass)), or **Download QR** to print it.
 
 Open any member to change their details, status or paid-through date, and to see every admission. Statuses: **Active**, **Payment overdue** (works through the grace days), **Paused** and **Ended** (don't work), and **Cancelled** (works until the paid-through date, then stops).
+
+## Sending the pass
+
+The pass is a PDF like a ticket, made from your ticket design, with the member's name, plan and QR code on it. It has no dates, so it stays the same for as long as they're a member: a renewal needs no new pass.
+
+- **Email:** the PDF is attached, with what the plan covers and how to use it at the door. It comes from your **Sender email** (Client Settings).
+- **Text:** a link to the pass, only when texting is on for your venue and the member's phone has agreed to texts from you (for example, by opting in for a ticket). Otherwise it goes by email only, and the email has a **Prefer text?** link, the same one ticket emails have. When the member opens it and agrees to texts, the pass is texted to them right away, and their phone is saved on the pass.
+- **Square members** get it automatically within 15 minutes of buying (or right away with **Sync now from Square**). If it can't be sent, IndieTix tries again at the next two syncs, then leaves it for you.
+- **Members added by hand:** choose **Send pass** on their record.
+- The record shows when the pass was last sent and how. Choose **Resend pass** if they lost it or changed their email.
 
 ## At the door
 
@@ -63,7 +73,7 @@ Square can bill members every month (or every 3 months, or yearly) and IndieTix 
 
 1. In Square, create a **subscription plan** (Items → Subscription plans → **Create plan**), add its billing options, and **Assign items**: a membership item made for it (not a movie or event item, and not an item you sell any other way). Make it a **digital** item so no shipping is asked for, and sell it as a subscription only: otherwise Square Online can also offer it as a one-time purchase, which bills once and makes no membership. Square sells subscriptions online, on your Square Online store or through a payment link, not at the register.
 2. On **Memberships**, edit the IndieTix plan and choose that Square plan under **Billed by Square subscription plan**. Every billing option of that Square plan counts.
-3. When someone buys it, IndieTix makes their pass within 15 minutes (or choose **Sync now from Square**), with their name, email and phone from Square. Send them their pass QR from their member record.
+3. When someone buys it, IndieTix makes their pass within 15 minutes (or choose **Sync now from Square**), with their name, email and phone from Square, and sends it to them (see [Sending the pass](#sending-the-pass)).
 
 After that, Square is in charge of the membership's dates and status:
 
@@ -76,4 +86,4 @@ Venues using **Connect Square** need to connect again once (Client Settings → 
 
 ## Members added by hand
 
-For memberships paid some other way (cash, a gift, a comp), add the member on **Memberships** with the date they've paid through, and move that date forward when they renew.
+For memberships paid some other way (cash, a gift, a comp), add the member on **Memberships** with the date they've paid through, choose **Send pass**, and move that date forward when they renew.
