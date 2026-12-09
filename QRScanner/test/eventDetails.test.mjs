@@ -203,3 +203,19 @@ test('remove from IndieTix: refused once a ticket was made (End event instead), 
   const { token } = await ctx.insertUser({ username: 'doorremove', permissions: { view: false, edit: false, checkIn: true } });
   assert.equal((await call('POST', `/api/events/${eventId}/remove-from-indietix`, undefined, token)).status, 403);
 });
+
+// ---- End event when the item was already deleted in Square, 2026-12-08 ----
+test('end: an item already deleted in Square (rebuilt there) is archived here, links closed, sales kept', async () => {
+  await sellTicket('MOCK_MOD_0');
+  for (const id of [...square.objects.keys()]) square.objects.delete(id); // deleted in Square: item, list, showtimes
+  const { status, json } = await call('DELETE', `/api/events/${eventId}`);
+  assert.equal(status, 200, JSON.stringify(json));
+  assert.deepEqual([json.action, json.archived, json.alreadyDeletedInSquare, json.archiveError], ['ended', true, true, null]);
+  assert.equal(json.event.status, 'archived');
+  assert.deepEqual(json.event.showings.map((s) => s.status), ['cancelled', 'cancelled']);
+  const open = await ctx.pgClient.query(`SELECT count(*)::int AS n FROM "ExternalCatalogLink" WHERE "DeletedAt" IS NULL`);
+  assert.equal(open.rows[0].n, 0, 'every Square link closed');
+  const reasons = await ctx.pgClient.query(`SELECT DISTINCT "DeletedReason" FROM "ExternalCatalogLink" WHERE "EntityType" = 'event'`);
+  assert.deepEqual(reasons.rows.map((r) => r.DeletedReason), ['deleted_in_square']);
+  assert.equal((await ctx.pgClient.query(`SELECT count(*)::int AS n FROM "QRCodeProduct" WHERE "Status" = 'valid'`)).rows[0].n, 1, 'the sold ticket is kept');
+});
