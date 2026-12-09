@@ -6119,8 +6119,11 @@ async function createTicketItem(req, res, kind) {
   };
   
   try {
-    const data = req.body[spec.bodyKey];
+    let data = req.body[spec.bodyKey];
     if (!data || typeof data !== 'object') return res.status(400).json({ error: `${spec.bodyKey} is required` });
+    // Events never get a "Genre:" line in their Square or calendar text
+    // (user, 2026-12-09); movies keep OMDb's genre.
+    if (kind === 'event') { const { genre, ...rest } = data; data = rest; }
     // Square idempotency keys / temporary ids: the IMDb id for a movie, else the title.
     const idempotencyBase = data.imdbID || String(data.title || kind).replace(/[^A-Za-z0-9]+/g, '-').slice(0, 60);
     

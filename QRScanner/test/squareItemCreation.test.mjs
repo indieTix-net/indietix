@@ -191,6 +191,21 @@ test('POST /api/square/create-event-item: happy path creates item + sets invento
   assert.equal(json.itemId, 'MOCK_ITEM_ID');
 });
 
+test('POST /api/square/create-event-item: an event never gets a Genre line (a movie still does)', async () => {
+  squareHandlers.listCatalogCategories = async () => ({ ok: true, status: 200, json: async () => ({ objects: [{ id: 'MOCK_CAT_EVENTS', category_data: { name: 'Events' } }, { id: 'MOCK_CAT_CINEMA', category_data: { name: 'Cinema' } }] }) });
+  const created = recordCatalogCreates();
+  const event = await ctx.request('POST', '/api/square/create-event-item', { token: ctx.clientToken, body: eventBody({ genre: 'Rock', performer: 'The Band' }) });
+  assert.equal(event.status, 200);
+  const eventItem = created.find(o => o.type === 'ITEM');
+  assert.match(eventItem.item_data.description, /A test event/);
+  assert.doesNotMatch(eventItem.item_data.description, /Genre/);
+
+  created.length = 0;
+  const movie = await ctx.request('POST', '/api/square/create-movie-item', { token: ctx.clientToken, body: movieBody({ genre: 'Drama' }) });
+  assert.equal(movie.status, 200);
+  assert.match(created.find(o => o.type === 'ITEM').item_data.description, /Genre: Drama/);
+});
+
 test('POST /api/square/create-event-item: no showtimes is rejected with 400', async () => {
   const { status } = await ctx.request('POST', '/api/square/create-event-item', { token: ctx.clientToken, body: eventBody({ showtimes: [] }) });
   assert.equal(status, 400);
