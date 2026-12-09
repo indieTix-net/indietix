@@ -28,7 +28,7 @@ beforeEach(async () => {
   squareHandlers.uploadCatalogImage = async () => {
     const id = `UPLOADED_IMAGE_${++uploads}`;
     square.objects.set(id, { id, type: 'IMAGE', version: 1, image_data: { url: `https://example.test/${id}.jpg` } });
-    const body = { image: { id } };
+    const body = { image: { id, image_data: { url: `https://example.test/${id}.jpg` } } };
     return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
   };
   for (const table of ['ExternalCatalogLink', 'Showing', 'TicketType', 'Event', 'QRCodeProductToOrder', 'QRCodeProduct']) {
@@ -98,11 +98,12 @@ test('edit: a new poster is uploaded, made the item\'s image, and linked; replac
   assert.deepEqual(square.objects.get('MOCK_ITEM_ID').item_data.image_ids, ['UPLOADED_IMAGE_1']);
   await call('PUT', `/api/events/${eventId}`, { posterDataUrl: await pngDataUrl() });
   assert.deepEqual(square.objects.get('MOCK_ITEM_ID').item_data.image_ids, ['UPLOADED_IMAGE_2']);
+  assert.equal((await eventRow()).PosterUrl, 'https://example.test/UPLOADED_IMAGE_2.jpg', 'the event pages show the new poster');
   const links = await ctx.pgClient.query(
     `SELECT "ExternalID", "DeletedReason" FROM "ExternalCatalogLink" WHERE "EntityType" = 'event' AND "EntityID" = $1 AND "ExternalType" = 'IMAGE' ORDER BY "ID"`, [eventId]);
   assert.deepEqual(links.rows.map((r) => [r.ExternalID, r.DeletedReason]), [['UPLOADED_IMAGE_1', 'replaced'], ['UPLOADED_IMAGE_2', null]]);
   const details = await call('GET', `/api/events/${eventId}/details`);
-  assert.equal(details.json.details.imageUrl, null, 'the fake catalog returns no related objects');
+  assert.equal(details.json.details.imageUrl, 'https://example.test/UPLOADED_IMAGE_2.jpg', 'the fake catalog returns no related objects, so the saved poster address is shown');
 });
 
 test('edit: refused with nothing sent to Square for no name, nothing to change, or a poster that isn\'t an image', async () => {
