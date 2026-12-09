@@ -595,7 +595,7 @@ export function generateDemo({ seed = 20260401, now = new Date(), clientId, site
   };
 
   const native = buildNativeEvents(nativeRand, shows, tickets, now);
-  const members = buildMemberships(makeRandom(seed + 2), shows, native.events, customers, now, today, tickets.length);
+  const members = buildMemberships(makeRandom(seed + 2), shows, native, tickets, customers, now, today);
 
   return {
     venue: DEMO_VENUE, settings,
@@ -678,13 +678,18 @@ function buildNativeEvents(rand, shows, tickets, now) {
   return { events, ticketTypes, showings, catalogLinks };
 }
 
-// ---- memberships: plans, members and their past admissions ----
+// ---- memberships: plans, members, past admissions and reservations ----
 // Three plans, a dozen members (made-up customers) in every status, and
 // member admissions on past shows in the last 60 days: each a $0 "Member"
 // ticket (no order; reports $8.00 to distributors) plus a PassUse row,
-// within the plan's allowance. From its own random stream, so the rest of
-// the venue is unchanged. Member tickets are extra to --tickets.
-function buildMemberships(rand, shows, events, customers, now, today, firstTicketId) {
+// within the plan's allowance. A few active members have also reserved
+// upcoming shows in the next two weeks (seat reservations): the same $0
+// tickets, not yet checked in, with PassUse.Reserved, only where the show
+// has seats left. From its own random stream, so the rest of the venue is
+// unchanged. Member tickets are extra to --tickets.
+function buildMemberships(rand, shows, native, soldTickets, customers, now, today) {
+  const { events, showings } = native;
+  const firstTicketId = soldTickets.length;
   const iso = (d) => d.toISOString().slice(0, 10);
   const addMonths = (d, n) => { const x = new Date(d); const day = x.getUTCDate(); x.setUTCDate(1); x.setUTCMonth(x.getUTCMonth() + n); x.setUTCDate(Math.min(day, new Date(Date.UTC(x.getUTCFullYear(), x.getUTCMonth() + 1, 0)).getUTCDate())); return x; };
   const created = sqlTime(toUtc(new Date(today.getTime() - 120 * DAY)));
@@ -732,31 +737,40 @@ function buildMemberships(rand, shows, events, customers, now, today, firstTicke
   };
   const used = new Map();
   const tickets = [], uses = [];
-  const past = shows.filter(sh => toUtc(sh.local) < now && toUtc(sh.local) > new Date(now.getTime() - 60 * DAY));
-  for (const show of past) {
-    if (!rand.chance(0.35)) continue;
+  const showingById = new Map(showings.map(s => [s.ID, s]));
+  const taken = new Map();   // seats per showing: sold tickets, then reservations
+  for (const t of soldTickets) if (t.ShowingID && t.Status === 'valid') taken.set(t.ShowingID, (taken.get(t.ShowingID) || 0) + 1);
+
+  // One admission (or reservation) of `pass` for `show`, with a guest if
+  // the plan allows and the dice say so; false when a rule says no.
+  function use(show, pass, { reserved, at }) {
     const kind = show.item.type === 'Movie' ? 'movie' : 'event';
     const event = eventByTitle.get(show.item.name);
-    if (!event) continue;
+    if (!event) return false;
     const day = iso(show.local);
-    const pass = rand.pick(passes);
     const p = plans.find(x => x.ID === pass.PlanID);
-    if (!(p.Covers === 'both' || p.Covers === kind)) continue;
-    if (day < pass.StartsOn || day > pass.PaidThrough) continue;
+    if (!(p.Covers === 'both' || p.Covers === kind)) return false;
+    if (day < pass.StartsOn || day > pass.PaidThrough) return false;
     const start = periodStart(pass, p, day);
     const key = `${pass.ID}|${start}`;
-    const guest = p.GuestsAllowed && rand.chance(0.3) && (used.get(key) || 0) + 2 <= p.AllowanceCount;
-    if ((used.get(key) || 0) + (guest ? 2 : 1) > p.AllowanceCount) continue;
-    if (uses.some(u => u.MemberPassID === pass.ID && u.ShowingID === show.showingId)) continue;
-    if (p.DailyCap && uses.filter(u => u.MemberPassID === pass.ID && u.ShowDate === day && !u.Guest).length >= p.DailyCap) continue;
-    const at = new Date(toUtc(show.local).getTime() - rand.int(5, 25) * 60000);
+    let guest = p.GuestsAllowed && rand.chance(0.3) && (used.get(key) || 0) + 2 <= p.AllowanceCount;
+    if (reserved) {
+      const s = showingById.get(show.showingId);
+      if (!event.PassesAllowed || !s || s.Status !== 'on_sale') return false;
+      const left = s.Capacity - s.HeldSeats - (taken.get(s.ID) || 0);
+      if (left < 3) return false;
+      if (guest && left < 4) guest = false;
+    }
+    if ((used.get(key) || 0) + (guest ? 2 : 1) > p.AllowanceCount) return false;
+    if (uses.some(u => u.MemberPassID === pass.ID && u.ShowingID === show.showingId)) return false;
+    if (p.DailyCap && uses.filter(u => u.MemberPassID === pass.ID && u.ShowDate === day && !u.Guest).length >= p.DailyCap) return false;
     for (const isGuest of guest ? [false, true] : [false]) {
       const ID = firstTicketId + tickets.length + 1;
       const [first, ...rest] = pass.HolderName.split(' ');
       tickets.push({
-        ID, QRCode: `MEMBER-${rand.token()}`, CheckedIn: true, CreatedDate: sqlTime(at),
+        ID, QRCode: `MEMBER-${rand.token()}`, CheckedIn: !reserved, CreatedDate: sqlTime(at),
         ExpirationDate: sqlTime(new Date(toUtc(show.local).getTime() + DAY)), LastEditedDate: sqlTime(at),
-        ProductMetadata: { memberPassId: pass.ID, planId: p.ID, planName: p.Name, guest: isGuest },
+        ProductMetadata: { memberPassId: pass.ID, planId: p.ID, planName: p.Name, guest: isGuest, ...(reserved ? { reserved: true } : {}) },
         ProductDate: sqlTime(show.local), ProductName: show.item.name, ProductLocation: DEMO_VENUE.locationId,
         ProductType: show.item.type, ProductDetails: showtimeLabel(show.local, show.item.room), ProductPrice: 0,
         ProductID: show.item.productId, EmailAddress: pass.HolderEmail, FirstName: isGuest ? 'Guest of' : first,
@@ -766,10 +780,28 @@ function buildMemberships(rand, shows, events, customers, now, today, firstTicke
       });
       uses.push({
         ID: uses.length + 1, MemberPassID: pass.ID, QRCodeProductID: ID, ShowingID: show.showingId, ShowDate: day, PeriodStart: start,
-        Guest: isGuest, Reserved: false, UserType: 'user', UserID: 3, UsedAt: sqlTime(at), VoidedAt: null, VoidedBy: null
+        Guest: isGuest, Reserved: Boolean(reserved), UserType: 'user', UserID: 3, UsedAt: sqlTime(at), VoidedAt: null, VoidedBy: null
       });
       used.set(key, (used.get(key) || 0) + 1);
+      taken.set(show.showingId, (taken.get(show.showingId) || 0) + 1);
     }
+    return true;
+  }
+
+  const past = shows.filter(sh => toUtc(sh.local) < now && toUtc(sh.local) > new Date(now.getTime() - 60 * DAY));
+  for (const show of past) {
+    if (!rand.chance(0.35)) continue;
+    use(show, rand.pick(passes), { reserved: false, at: new Date(toUtc(show.local).getTime() - rand.int(5, 25) * 60000) });
+  }
+
+  // Reservations made in the last few days for the next two weeks' shows.
+  const soon = shows.filter(sh => toUtc(sh.local) > new Date(now.getTime() + 2 * 3600000) && toUtc(sh.local) < new Date(now.getTime() + 14 * DAY));
+  const active = passes.filter(p => p.Status === 'active');
+  let reservations = 0;
+  for (const show of soon) {
+    if (reservations >= 8 || active.length === 0) break;
+    if (!rand.chance(0.6)) continue;
+    if (use(show, rand.pick(active), { reserved: true, at: new Date(now.getTime() - rand.int(1, 72) * 3600000) })) reservations++;
   }
   return { plans, passes, uses, tickets };
 }
