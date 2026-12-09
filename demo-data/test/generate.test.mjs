@@ -195,7 +195,10 @@ test('memberships: plans, members in every status, and admissions inside each pl
   const memberTickets = demo.tables.QRCodeProduct.filter(t => t.QRCode.startsWith('MEMBER-'));
   assert.ok(memberTickets.length > 5, String(memberTickets.length));
   assert.equal(memberTickets.length, demo.tables.PassUse.length);
-  assert.ok(memberTickets.every(t => t.ProductPrice === 0 && t.ReportedValue === 8 && t.CheckedIn));
+  assert.ok(memberTickets.every(t => t.ProductPrice === 0 && t.ReportedValue === 8));
+  // Past admissions are checked in; reservations wait at the door.
+  const useOf = new Map(demo.tables.PassUse.map(u => [u.QRCodeProductID, u]));
+  assert.ok(memberTickets.every(t => t.CheckedIn === !useOf.get(t.ID).Reserved));
   const per = new Map();
   for (const u of demo.tables.PassUse) per.set(`${u.MemberPassID}|${u.PeriodStart}`, (per.get(`${u.MemberPassID}|${u.PeriodStart}`) || 0) + 1);
   for (const [key, n] of per) {
@@ -203,6 +206,23 @@ test('memberships: plans, members in every status, and admissions inside each pl
     assert.ok(n <= demo.tables.MembershipPlan.find(p => p.ID === pass.PlanID).AllowanceCount, key);
   }
   assert.equal(demo.tables.Event.filter(e => e.PassesAllowed === false).length, 1);
+});
+
+test('memberships: active members have reserved upcoming shows that have seats and allow passes', () => {
+  const reserved = demo.tables.PassUse.filter(u => u.Reserved);
+  assert.ok(reserved.length >= 2, String(reserved.length));
+  const nowText = demo.tables.PassUse.map(u => u.UsedAt).sort().at(-1);
+  for (const u of reserved) {
+    const pass = demo.tables.MemberPass.find(p => p.ID === u.MemberPassID);
+    const showing = demo.tables.Showing.find(s => s.ID === u.ShowingID);
+    const event = demo.tables.Event.find(e => e.ID === showing.EventID);
+    assert.equal(pass.Status, 'active');
+    assert.equal(showing.Status, 'on_sale');
+    assert.notEqual(event.PassesAllowed, false);
+    assert.ok(showing.StartsAt > nowText && u.ShowDate <= pass.PaidThrough, `${showing.StartsAt} ${pass.PaidThrough}`);
+    const seats = demo.tables.QRCodeProduct.filter(t => t.ShowingID === showing.ID && t.Status === 'valid').length;
+    assert.ok(seats <= showing.Capacity - showing.HeldSeats, `showing ${showing.ID}: ${seats} of ${showing.Capacity}`);
+  }
 });
 
 // ---- every data model is in the demo ----
