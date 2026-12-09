@@ -20,7 +20,7 @@ Add a show once and IndieTix creates the Square item for you: the ticket types, 
 ![Event Info Entry](images/event-entry.webp)
 
 1. Open **Event Info Entry**.
-2. Fill in the **Event Title** and **Description**, plus the performer and genre if you like, and optionally **Upload Event Poster**.
+2. Fill in the **Event Title** and **Description**, plus the performer if you like, and optionally **Upload Event Poster**.
 3. Choose **Continue to Showtimes →**.
 4. Add each showtime as for a movie: **Date**, **Time**, **Location**, optional **Descriptors**, **Capacity** and **Held seats**, then **+ Add Showtime**.
 5. Choose **Create Item in Square**.

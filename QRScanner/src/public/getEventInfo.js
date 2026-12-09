@@ -172,7 +172,6 @@ async function handleEventFormSubmit(event) {
     
     const title = document.getElementById('event-title').value.trim();
     const performer = document.getElementById('event-performer').value.trim();
-    const genre = document.getElementById('event-genre').value.trim();
     const description = document.getElementById('event-description').value.trim();
     
     if (!title) {
@@ -197,7 +196,6 @@ async function handleEventFormSubmit(event) {
     currentEventData = {
         title,
         performer,
-        genre,
         description,
         posterUrl: posterUrl // S3 URL or null
     };
@@ -209,7 +207,6 @@ async function handleEventFormSubmit(event) {
     // Populate display fields
     document.getElementById('display-title').textContent = title;
     document.getElementById('display-performer').textContent = performer || 'N/A';
-    document.getElementById('display-genre').textContent = genre || 'N/A';
     document.getElementById('display-description').textContent = description;
     
     // Show poster if available
@@ -244,9 +241,6 @@ function updateCopyFormats() {
     if (currentEventData.performer) {
         descriptionFormat += `Performer: ${currentEventData.performer}\n`;
     }
-    if (currentEventData.genre) {
-        descriptionFormat += `Genre: ${currentEventData.genre}\n`;
-    }
     descriptionFormat += `\n${currentEventData.description}`;
     
     document.getElementById('format-description').value = descriptionFormat;
@@ -278,7 +272,6 @@ async function createSquareItem() {
         const eventPayload = {
             title: currentEventData.title,
             performer: currentEventData.performer,
-            genre: currentEventData.genre,
             description: currentEventData.description,
             posterUrl: currentEventData.posterUrl,
             showtimes: showtimes.map(st => st.formatted),
