@@ -810,15 +810,40 @@ export async function deleteEvent(pool, accessToken, eventId) {
   // After the commit, as in cancelShowing: the showtimes are already off sale.
   let archived = false;
   let archiveError = null;
+  let alreadyDeletedInSquare = false;
   try {
-    await squareApi.archiveItem(accessToken, outcome.itemId);
+    // Item already deleted in Square (e.g. rebuilt there as a new item,
+    // 2026-12-08): nothing to archive, so archive it here and close its
+    // links, which also stops the showtime check reporting it.
+    if (await squareItemGone(accessToken, outcome.itemId)) {
+      alreadyDeletedInSquare = true;
+      await closeEventLinks(pool, eventId, 'deleted_in_square');
+    } else {
+      await squareApi.archiveItem(accessToken, outcome.itemId);
+    }
     await pool.query(`UPDATE "Event" SET "Status" = 'archived', "UpdatedAt" = CURRENT_TIMESTAMP WHERE "ID" = $1`, [eventId]);
     archived = true;
   } catch (error) {
     console.error(`Event ${eventId} ended, but archiving Square item ${outcome.itemId} failed:`, error.message);
     archiveError = 'Its showtimes are off sale, but the item could not be archived in Square; archive it there.';
   }
-  return { action: 'ended', cancelledShowtimes: outcome.cancelledShowtimes, ticketsToRefund: outcome.ticketsToRefund, archived, archiveError };
+  return { action: 'ended', cancelledShowtimes: outcome.cancelledShowtimes, ticketsToRefund: outcome.ticketsToRefund, archived, archiveError, alreadyDeletedInSquare };
+}
+
+/** True when Square says the item no longer exists (404). */
+async function squareItemGone(accessToken, itemId) {
+  const response = await squareApi.squareFetch(accessToken, `/v2/catalog/object/${itemId}`, { method: 'GET' });
+  return response.status === 404;
+}
+
+/** Close every open Square link of an event, its showings and its ticket types. */
+async function closeEventLinks(db, eventId, reason) {
+  await db.query(`
+    UPDATE "ExternalCatalogLink" SET "DeletedAt" = CURRENT_TIMESTAMP, "DeletedReason" = $2
+     WHERE "Provider" = 'square' AND "DeletedAt" IS NULL
+       AND (("EntityType" = 'event' AND "EntityID" = $1)
+         OR ("EntityType" = 'showing' AND "EntityID" IN (SELECT "ID" FROM "Showing" WHERE "EventID" = $1))
+         OR ("EntityType" = 'ticket_type' AND "EntityID" IN (SELECT "ID" FROM "TicketType" WHERE "EventID" = $1)))`, [eventId, reason]);
 }
 
 /**

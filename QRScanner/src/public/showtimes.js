@@ -222,7 +222,8 @@
             renderEvent(data.event);
             const notes = [`${data.cancelledShowtimes} upcoming showtime${data.cancelledShowtimes === 1 ? '' : 's'} cancelled.`];
             if (data.ticketsToRefund > 0) notes.push(`${data.ticketsToRefund} ticket${data.ticketsToRefund === 1 ? '' : 's'} for them still need${data.ticketsToRefund === 1 ? 's' : ''} a refund.`);
-            if (data.archived) notes.push('The item is archived in Square.');
+            if (data.alreadyDeletedInSquare) notes.push('Its item had already been deleted in Square, so it is archived here only.');
+            else if (data.archived) notes.push('The item is archived in Square.');
             if (data.archiveError) notes.push(data.archiveError);
             await UIDialogs.showMessage({ type: data.archiveError ? 'warning' : 'success', title: 'Event ended', message: notes.join(' ') });
             loadEvents(event.id);
