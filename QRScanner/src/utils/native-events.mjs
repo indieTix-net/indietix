@@ -660,9 +660,10 @@ async function uploadPoster(accessToken, poster, title, eventId) {
   });
   const text = await response.text();
   if (!response.ok) throw new Error(`Square could not take the poster: ${response.status} ${text}`);
-  const imageId = JSON.parse(text).image?.id;
-  if (!imageId) throw new Error('Square did not return the poster\'s id');
-  return imageId;
+  const image = JSON.parse(text).image;
+  if (!image?.id) throw new Error('Square did not return the poster\'s id');
+  // Square's public address for the image: the event pages show it.
+  return { imageId: image.id, url: storablePosterUrl(image.image_data?.url) };
 }
 
 /**
@@ -676,6 +677,7 @@ export async function editEventDetails(pool, accessToken, eventId, { title, desc
   const wanted = readEventDetails({ title, description });
   if (wanted.title === undefined && wanted.description === undefined && !poster) throw new ShowtimeError(400, 'Nothing to change');
   let uploadedImageId = null;
+  let uploadedImageUrl = null;
   let squareSaved = false;
   try {
     return await inEventTransaction(pool, eventId, async (client, event, link) => {
@@ -708,7 +710,7 @@ export async function editEventDetails(pool, accessToken, eventId, { title, desc
         changed.push('description');
       }
       if (poster) {
-        uploadedImageId = await uploadPoster(accessToken, poster, itemData.name, eventId);
+        ({ imageId: uploadedImageId, url: uploadedImageUrl } = await uploadPoster(accessToken, poster, itemData.name, eventId));
         itemData.image_ids = [uploadedImageId];
         changed.push('poster');
       }
@@ -725,7 +727,7 @@ export async function editEventDetails(pool, accessToken, eventId, { title, desc
         [eventId,
           changed.includes('name') ? wanted.title : event.Title,
           changed.includes('description') ? wanted.description : event.Description,
-          Boolean(poster), poster ? storablePosterUrl(poster.sourceUrl) : null]);
+          Boolean(poster), poster ? (uploadedImageUrl || storablePosterUrl(poster.sourceUrl) || event.PosterUrl || null) : null]);
       if (poster) {
         await client.query(
           `UPDATE "ExternalCatalogLink" SET "DeletedAt" = CURRENT_TIMESTAMP, "DeletedReason" = 'replaced' WHERE "EntityType" = 'event' AND "EntityID" = $1 AND "ExternalType" = 'IMAGE' AND "Provider" = 'square' AND "DeletedAt" IS NULL`,
@@ -1092,6 +1094,11 @@ export async function importFromSquare(pool, accessToken, config, { dryRun = tru
   const listIds = [...new Set(items.flatMap((i) => (i.item_data?.modifier_list_info || []).map((m) => m.modifier_list_id)))];
   const lists = new Map((listIds.length ? await batchRetrieve(accessToken, listIds) : []).map((o) => [o.id, o]));
 
+  // Each item's poster address (Square's public image URL), for the event pages.
+  const imageIds = [...new Set(items.map((i) => i.item_data?.image_ids?.[0]).filter(Boolean))];
+  const imageUrls = new Map((imageIds.length ? await batchRetrieve(accessToken, imageIds) : [])
+    .filter((o) => o.type === 'IMAGE').map((o) => [o.id, storablePosterUrl(o.image_data?.url)]));
+
   const enforceCapacity = config.ENFORCE_CAPACITY === true || config.ENFORCE_CAPACITY === 'true';
   const report = { dryRun, enforceCapacity, imported: [], skipped: [], problems: [] };
   for (const item of items) {
@@ -1125,8 +1132,10 @@ export async function importFromSquare(pool, accessToken, config, { dryRun = tru
       itemId: item.id,
       modifierListId: showtimeList.id,
       // So the nightly drift check can tell when the poster is changed in Square.
-      imageId: item.item_data?.image_ids?.[0] || null
+      imageId: item.item_data?.image_ids?.[0] || null,
+      posterUrl: null
     };
+    if (plan.imageId) plan.posterUrl = imageUrls.get(plan.imageId) || null;
     // Showtimes whose tickets already fill their room's seats.
     const full = await fullShowtimes(pool, showings, config.ROOM_CAPACITY);
     if (dryRun) {
@@ -1172,8 +1181,8 @@ async function saveImportedEvent(pool, plan, roomCapacities) {
   try {
     await client.query('BEGIN');
     const eventId = (await client.query(
-      `INSERT INTO "Event" ("Kind", "Title", "EventType", "Distributor", "Description", "Status", "CreatedBy") VALUES ($1, $2, $3, $4, $5, 'active', 'square-import') RETURNING "ID"`,
-      [plan.kind, plan.title, plan.eventType, plan.distributor, plan.description])).rows[0].ID;
+      `INSERT INTO "Event" ("Kind", "Title", "EventType", "Distributor", "Description", "PosterUrl", "Status", "CreatedBy") VALUES ($1, $2, $3, $4, $5, $6, 'active', 'square-import') RETURNING "ID"`,
+      [plan.kind, plan.title, plan.eventType, plan.distributor, plan.description, plan.posterUrl || null])).rows[0].ID;
     const link = (type, id, extType, extId) => client.query(
       `INSERT INTO "ExternalCatalogLink" ("EntityType", "EntityID", "Provider", "ExternalType", "ExternalID") VALUES ($1, $2, 'square', $3, $4)`, [type, id, extType, extId]);
     await link('event', eventId, 'ITEM', plan.itemId);

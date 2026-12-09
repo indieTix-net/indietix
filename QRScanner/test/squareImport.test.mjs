@@ -22,9 +22,9 @@ const ok = (body) => ({ ok: true, status: 200, json: async () => body, text: asy
 const qr = { q: { name: 'UseQRCode', type: 'BOOLEAN', boolean_value: true } };
 const selection = (name, def, uid) => ({ [name.toLowerCase()]: { name, type: 'SELECTION', custom_attribute_definition_id: def, selection_uid_values: [uid] } });
 const variation = (id, name, cents) => ({ type: 'ITEM_VARIATION', id, item_variation_data: { name, price_money: { amount: cents, currency: 'USD' } } });
-const item = (id, name, { attrs = qr, lists = [], variations = [], archived = false, varAttrs } = {}) => ({
+const item = (id, name, { attrs = qr, lists = [], variations = [], archived = false, varAttrs, image } = {}) => ({
   type: 'ITEM', id, custom_attribute_values: attrs,
-  item_data: { name, is_archived: archived, description_plaintext: `${name} description`, modifier_list_info: lists.map((l) => ({ modifier_list_id: l })),
+  item_data: { name, is_archived: archived, ...(image ? { image_ids: [image] } : {}), description_plaintext: `${name} description`, modifier_list_info: lists.map((l) => ({ modifier_list_id: l })),
     variations: variations.map((v) => (varAttrs ? { ...v, custom_attribute_values: varAttrs } : v)) }
 });
 const modifierList = (id, name, modifiers) => ({ type: 'MODIFIER_LIST', id, modifier_list_data: { name,
@@ -33,7 +33,7 @@ const modifierList = (id, name, modifiers) => ({ type: 'MODIFIER_LIST', id, modi
 const ITEMS = [
   item('ITEM-MOVIE', 'Naza (2026)', {
     attrs: { ...qr, ...selection('EventType', 'DEF-ET', 'SEL-MOVIE'), ...selection('Distributor', 'DEF-DIST', 'SEL-CINEMA') },
-    lists: ['LIST-MOVIE'], variations: [variation('VAR-ADULT', 'Adult', 1250), variation('VAR-SENIOR', 'Senior', 1100)]
+    lists: ['LIST-MOVIE'], variations: [variation('VAR-ADULT', 'Adult', 1250), variation('VAR-SENIOR', 'Senior', 1100)], image: 'IMG-NAZA'
   }),
   item('ITEM-LIVE', 'Jazz Sunday', {
     attrs: { ...selection('EventType', 'DEF-ET', 'SEL-LIVE') }, varAttrs: qr, // UseQRCode on the variation, like some Liberty Hall items
@@ -48,6 +48,7 @@ const LISTS = [
   modifierList('LIST-LIVE', 'Show Time', [['MOD-LIVE', 'Sun 06-09-2030 7:00 PM (Spacement)']]),
   modifierList('LIST-OLD', 'Show Time', [['MOD-OLD', 'Fri 01-01-2021 7:00 PM (Main Auditorium)']])
 ];
+const IMAGES = [{ type: 'IMAGE', id: 'IMG-NAZA', image_data: { url: 'https://items-images.example.test/naza.jpg' } }];
 const DEFINITIONS = [
   { type: 'CUSTOM_ATTRIBUTE_DEFINITION', id: 'DEF-ET', custom_attribute_definition_data: { name: 'EventType', selection_config: { allowed_selections: [{ uid: 'SEL-MOVIE', name: 'Movie' }, { uid: 'SEL-LIVE', name: 'Live' }] } } },
   { type: 'CUSTOM_ATTRIBUTE_DEFINITION', id: 'DEF-DIST', custom_attribute_definition_data: { name: 'Distributor', selection_config: { allowed_selections: [{ uid: 'SEL-CINEMA', name: 'Liberty Hall Cinema' }] } } }
@@ -60,7 +61,7 @@ beforeEach(async () => {
   // Two pages, to prove the cursor is followed.
   squareHandlers.listCatalogItems = async (cursor) => ok(cursor ? { objects: ITEMS.slice(2) } : { objects: ITEMS.slice(0, 2), cursor: 'PAGE2' });
   squareHandlers.listCatalogCustomAttributes = async () => ok({ objects: DEFINITIONS });
-  squareHandlers.batchRetrieveCatalog = async (body) => ok({ objects: LISTS.filter((l) => body.object_ids.includes(l.id)) });
+  squareHandlers.batchRetrieveCatalog = async (body) => ok({ objects: [...LISTS, ...IMAGES].filter((l) => body.object_ids.includes(l.id)) });
   squareHandlers.createCatalogObject = async (body) => { writes.push(body); return ok({}); };
   squareHandlers.deleteCatalogObject = async (id) => { writes.push({ delete: id }); return ok({}); };
   for (const t of ['ExternalCatalogLink', 'Showing', 'TicketType', 'Event', 'QRCodeProductToOrder', 'QRCodeProduct']) await ctx.pgClient.query(`DELETE FROM "${t}"`);
@@ -92,10 +93,11 @@ test('import: ticket items become events with ticket types, showings, room seats
   assert.equal(json.dryRun, false);
   assert.deepEqual(json.imported.map((i) => [i.title, i.ticketsLinked]), [['Naza (2026)', 2], ['Jazz Sunday', 0]]);
 
-  const events = (await ctx.pgClient.query(`SELECT "ID", "Kind", "Title", "EventType", "Distributor", "Status", "CreatedBy" FROM "Event" ORDER BY "ID"`)).rows;
+  const events = (await ctx.pgClient.query(`SELECT "ID", "Kind", "Title", "EventType", "Distributor", "PosterUrl", "Status", "CreatedBy" FROM "Event" ORDER BY "ID"`)).rows;
   assert.deepEqual(events.map(({ ID, ...e }) => e), [
-    { Kind: 'movie', Title: 'Naza (2026)', EventType: 'Movie', Distributor: 'Liberty Hall Cinema', Status: 'active', CreatedBy: 'square-import' },
-    { Kind: 'event', Title: 'Jazz Sunday', EventType: 'Live', Distributor: null, Status: 'active', CreatedBy: 'square-import' }
+    // The poster address (for the public event pages) is Square's image URL.
+    { Kind: 'movie', Title: 'Naza (2026)', EventType: 'Movie', Distributor: 'Liberty Hall Cinema', PosterUrl: 'https://items-images.example.test/naza.jpg', Status: 'active', CreatedBy: 'square-import' },
+    { Kind: 'event', Title: 'Jazz Sunday', EventType: 'Live', Distributor: null, PosterUrl: null, Status: 'active', CreatedBy: 'square-import' }
   ]);
   const showings = (await ctx.pgClient.query(`SELECT "StartsAt"::text AS "StartsAt", "Venue", "Descriptors", "Capacity" FROM "Showing" ORDER BY "ID"`)).rows;
   assert.deepEqual(showings, [
@@ -106,7 +108,7 @@ test('import: ticket items become events with ticket types, showings, room seats
   assert.deepEqual((await ctx.pgClient.query(`SELECT "Name", "PriceCents" FROM "TicketType" ORDER BY "ID"`)).rows,
     [{ Name: 'Adult', PriceCents: 1250 }, { Name: 'Senior', PriceCents: 1100 }, { Name: 'Regular', PriceCents: 1000 }]);
   const links = (await ctx.pgClient.query(`SELECT "ExternalType", "ExternalID" FROM "ExternalCatalogLink" `)).rows.map((r) => `${r.ExternalType}:${r.ExternalID}`).sort();
-  assert.deepEqual(links, ['ITEM:ITEM-LIVE', 'ITEM:ITEM-MOVIE', 'MODIFIER_LIST:LIST-LIVE', 'MODIFIER_LIST:LIST-MOVIE', 'MODIFIER:MOD-1', 'MODIFIER:MOD-2', 'MODIFIER:MOD-LIVE', 'ITEM_VARIATION:VAR-ADULT', 'ITEM_VARIATION:VAR-REGULAR', 'ITEM_VARIATION:VAR-SENIOR'].sort());
+  assert.deepEqual(links, ['IMAGE:IMG-NAZA', 'ITEM:ITEM-LIVE', 'ITEM:ITEM-MOVIE', 'MODIFIER_LIST:LIST-LIVE', 'MODIFIER_LIST:LIST-MOVIE', 'MODIFIER:MOD-1', 'MODIFIER:MOD-2', 'MODIFIER:MOD-LIVE', 'ITEM_VARIATION:VAR-ADULT', 'ITEM_VARIATION:VAR-REGULAR', 'ITEM_VARIATION:VAR-SENIOR'].sort());
   const backfilled = (await ctx.pgClient.query(`SELECT COUNT(*)::int AS n FROM "QRCodeProduct" WHERE "ShowingID" IS NOT NULL`)).rows[0].n;
   assert.equal(backfilled, 2, 'the two MOD-1 tickets, not the other one');
   assert.deepEqual(writes, [], 'Square is only read');
