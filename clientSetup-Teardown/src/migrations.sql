@@ -1661,3 +1661,19 @@ CREATE TABLE IF NOT EXISTS public."ShowtimeDriftNotice" (
 CREATE UNIQUE INDEX IF NOT EXISTS "ShowtimeDriftNotice_Message_idx" ON public."ShowtimeDriftNotice" ("Message");
 
 COMMIT;
+
+
+-- ============================================================
+-- 2026-12-10: MarketingSchedule."AnchorDate" -- a campaign's opening showtime
+-- ============================================================
+-- The marketingEngine counted post offsets from the item's earliest
+-- showtime in Square, which moves forward each night as the cleanup job
+-- removes past showtimes, so a multi-day run got a new set of drafts every
+-- day. It now keeps the opening here (Chicago wall-clock). Must match
+-- createDatabaseObjects in src/index.js. The engine works without it (the
+-- old way), so this can run before or after that deploy.
+BEGIN;
+
+ALTER TABLE public."MarketingSchedule" ADD COLUMN IF NOT EXISTS "AnchorDate" TIMESTAMP WITHOUT TIME ZONE;
+
+COMMIT;
