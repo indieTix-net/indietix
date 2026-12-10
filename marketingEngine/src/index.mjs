@@ -1302,7 +1302,51 @@ async function generateDigestPost(pgClient, clientConfig, clientId) {
   return inserted;
 }
 
-async function generatePlannedPosts(pgClient, clientConfig) {
+// ---- CAMPAIGN ANCHOR ----
+// The cleanup job (expireQRCodeSquareModifiers) removes past showtimes from
+// Square every 30 minutes, so "the item's earliest showtime" moves forward
+// each night of a run. Counting offsets from that made a fresh set of
+// drafts every day (a 5-night run with 3 offsets made 12 posts, many dated
+// in the past; found 2026-12-10). The opening is now kept in
+// MarketingSchedule."AnchorDate" (Chicago wall-clock): a saved opening that
+// has already happened stays the anchor; anything else (no saved one, an
+// earlier showtime added, the opening moved or cancelled before it
+// happened) uses the earliest showtime Square has now.
+function chooseCampaignAnchor(savedAnchor, currentEarliest, now) {
+  if (savedAnchor && savedAnchor <= now && savedAnchor < currentEarliest) return savedAnchor;
+  return currentEarliest;
+}
+
+// 'YYYY-MM-DD HH:MM[:SS]' Chicago wall-clock text -> Date, or null.
+function parseChicagoWallClock(text) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(text || '');
+  return m ? chicagoWallClockToDate(+m[1], +m[2], +m[3], +m[4], +m[5]) : null;
+}
+
+// The item's enabled schedules, with their saved anchors. A database
+// without the AnchorDate column (before its migration) still works, the
+// old way: no saved anchor (error 42703 = undefined column).
+async function loadItemSchedules(pgClient, squareItemId) {
+  try {
+    const result = await pgClient.query(
+      `SELECT "ID", "Channel", "PhaseConfig", "UseAiCaptions", "AnchorDate"::text AS "AnchorDate"
+       FROM "MarketingSchedule" WHERE "SquareItemID" = $1 AND "Enabled" = true`,
+      [squareItemId]
+    );
+    return { rows: result.rows, canSaveAnchor: true };
+  } catch (error) {
+    if (error.code !== '42703') throw error;
+    const result = await pgClient.query(
+      `SELECT "ID", "Channel", "PhaseConfig", "UseAiCaptions" FROM "MarketingSchedule"
+       WHERE "SquareItemID" = $1 AND "Enabled" = true`,
+      [squareItemId]
+    );
+    return { rows: result.rows, canSaveAnchor: false };
+  }
+}
+// ---- end CAMPAIGN ANCHOR ----
+
+async function generatePlannedPosts(pgClient, clientConfig, now = new Date()) {
   const attributeName = clientConfig.USE_QR_CODE || 'UseQRCode';
   const attributeValue = clientConfig.USE_QR_CODE_VALUE || 'true';
   const targetCategories = clientConfig.TARGET_CATEGORIES
@@ -1314,11 +1358,7 @@ async function generatePlannedPosts(pgClient, clientConfig) {
 
   let totalInserted = 0;
   for (const item of items) {
-    const schedulesResult = await pgClient.query(
-      `SELECT "Channel", "PhaseConfig", "UseAiCaptions" FROM "MarketingSchedule"
-       WHERE "SquareItemID" = $1 AND "Enabled" = true`,
-      [item.id]
-    );
+    const schedulesResult = await loadItemSchedules(pgClient, item.id);
     if (schedulesResult.rows.length === 0) continue;
 
     const window = await getItemShowtimeWindow(item);
@@ -1330,7 +1370,16 @@ async function generatePlannedPosts(pgClient, clientConfig) {
     const imageUrl = await resolveItemImageUrl(item);
 
     for (const schedule of schedulesResult.rows) {
-      const slots = computePlannedPostSlots(schedule.PhaseConfig, window.anchorDate, window.lastShowtimeDate);
+      const savedAnchor = parseChicagoWallClock(schedule.AnchorDate);
+      const anchorDate = chooseCampaignAnchor(savedAnchor, window.anchorDate, now);
+      if (schedulesResult.canSaveAnchor && (!savedAnchor || savedAnchor.getTime() !== anchorDate.getTime())) {
+        await pgClient.query(`UPDATE "MarketingSchedule" SET "AnchorDate" = $1 WHERE "ID" = $2`,
+          [formatChicagoWallClock(anchorDate), schedule.ID]);
+      }
+      // Never make a draft that's already due: approving it would post it
+      // at once, out of date.
+      const slots = computePlannedPostSlots(schedule.PhaseConfig, anchorDate, window.lastShowtimeDate)
+        .filter(slot => slot > now);
 
       const plannedPosts = [];
       for (let i = 0; i < slots.length; i++) {
@@ -1831,6 +1880,8 @@ export {
   buildDigestSvg,
   generateDigestPost,
   generatePlannedPosts,
+  chooseCampaignAnchor,
+  parseChicagoWallClock,
   resolveMetaPageToken,
   sendFacebookPost,
   fitImageForInstagram,

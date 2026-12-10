@@ -804,6 +804,9 @@ async function createDatabaseObjects(dbConfig, clientUsername, theaterId, theate
         "UseAiCaptions" BOOLEAN NOT NULL DEFAULT false,
         "CreatedDate" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
         "UpdatedDate" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        -- The campaign's opening showtime (Chicago wall-clock), kept by the
+        -- marketingEngine so offsets don't move as past showtimes leave Square.
+        "AnchorDate" TIMESTAMP WITHOUT TIME ZONE,
         CONSTRAINT "MarketingSchedule_Channel_check" CHECK ("Channel" IN ('email', 'facebook', 'instagram', 'tiktok')),
         CONSTRAINT "MarketingSchedule_item_channel_key" UNIQUE ("SquareItemID", "Channel")
       );
