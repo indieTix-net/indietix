@@ -330,6 +330,55 @@ test('PUT /api/marketing/posts/:postId: edits the caption and uploads a new imag
   assert.ok(json.postContent.imageUrl);
 });
 
+// ---- several images per post ----
+
+const POST_IMAGE_PREFIX = (postId) => `https://indietix-${ctx.clientId.toLowerCase()}.s3.${process.env.AWS_REGION}.amazonaws.com/movie-posters/marketing_post_${postId}_`;
+
+test('POST /api/marketing/posts/:postId/images: uploads one image for the post and returns its address, post unchanged', async () => {
+  const postId = await insertPost({ status: 'draft', postContent: { caption: 'c', imageUrl: 'https://img.example/square.jpg' } });
+  const { status, json } = await ctx.request('POST', `/api/marketing/posts/${postId}/images`, { token: ctx.clientToken, body: { imageDataUrl: TINY_PNG_DATA_URL } });
+  assert.equal(status, 200);
+  assert.ok(json.imageUrl.startsWith(POST_IMAGE_PREFIX(postId)), json.imageUrl);
+  const row = await ctx.pgClient.query(`SELECT "PostContent" FROM "MarketingPost" WHERE "ID" = $1`, [postId]);
+  assert.deepEqual(row.rows[0].PostContent, { caption: 'c', imageUrl: 'https://img.example/square.jpg' });
+});
+
+test('POST /api/marketing/posts/:postId/images: not an image, or a sent post, is refused', async () => {
+  const draft = await insertPost({ status: 'draft' });
+  assert.equal((await ctx.request('POST', `/api/marketing/posts/${draft}/images`, { token: ctx.clientToken, body: { imageDataUrl: 'data:text/html;base64,PGI+' } })).status, 400);
+  const sent = await insertPost({ status: 'sent', scheduledFor: '2026-06-02 09:00:00' });
+  assert.equal((await ctx.request('POST', `/api/marketing/posts/${sent}/images`, { token: ctx.clientToken, body: { imageDataUrl: TINY_PNG_DATA_URL } })).status, 400);
+});
+
+test('PUT /api/marketing/posts/:postId: imageUrls keeps the current image and adds uploaded ones, in the given order', async () => {
+  const postId = await insertPost({ status: 'draft', postContent: { caption: 'c', imageUrl: 'https://img.example/square.jpg' } });
+  const uploaded = (await ctx.request('POST', `/api/marketing/posts/${postId}/images`, { token: ctx.clientToken, body: { imageDataUrl: TINY_PNG_DATA_URL } })).json.imageUrl;
+  const { status, json } = await ctx.request('PUT', `/api/marketing/posts/${postId}`, {
+    token: ctx.clientToken, body: { caption: 'c', imageUrls: [uploaded, 'https://img.example/square.jpg'] }
+  });
+  assert.equal(status, 200);
+  assert.deepEqual(json.postContent.imageUrls, [uploaded, 'https://img.example/square.jpg']);
+  assert.equal(json.postContent.imageUrl, uploaded);
+});
+
+test('PUT /api/marketing/posts/:postId: imageUrls refuses an address that is not this post\'s, and more than 10', async () => {
+  const postId = await insertPost({ status: 'draft', postContent: { caption: 'c', imageUrl: 'https://img.example/square.jpg' } });
+  const other = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { imageUrls: ['https://evil.example/x.jpg'] } });
+  assert.equal(other.status, 400);
+  const otherPost = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { imageUrls: [`${POST_IMAGE_PREFIX(postId + 1000)}1_poster.jpg`] } });
+  assert.equal(otherPost.status, 400);
+  const tooMany = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { imageUrls: Array.from({ length: 11 }, (_, i) => `${POST_IMAGE_PREFIX(postId)}${i}_poster.jpg`) } });
+  assert.equal(tooMany.status, 400);
+});
+
+test('PUT /api/marketing/posts/:postId: an empty imageUrls removes every image', async () => {
+  const postId = await insertPost({ status: 'draft', postContent: { caption: 'c', imageUrl: 'https://img.example/a.jpg', imageUrls: ['https://img.example/a.jpg', 'https://img.example/b.jpg'] } });
+  const { status, json } = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { imageUrls: [] } });
+  assert.equal(status, 200);
+  assert.equal(json.postContent.imageUrl, undefined);
+  assert.equal(json.postContent.imageUrls, undefined);
+});
+
 test('PUT /api/marketing/posts/:postId: a sent post cannot be edited', async () => {
   const postId = await insertPost({ status: 'sent' });
   const { status } = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { caption: 'x' } });
@@ -386,6 +435,31 @@ test('POST /api/marketing/posts/:postId/send-now: sends an approved email campai
     assert.equal(emailsSent.length, 2);
     const row = await ctx.pgClient.query(`SELECT "Status" FROM "MarketingPost" WHERE "ID" = $1`, [postId]);
     assert.equal(row.rows[0].Status, 'sent');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('POST /api/marketing/posts/:postId/send-now: a post with several images puts every one in the email, in order', async () => {
+  const postId = await insertPost({ status: 'approved', channel: 'email', postContent: { caption: 'Pics', imageUrl: 'https://img.example/first.jpg', imageUrls: ['https://img.example/first.jpg', 'https://img.example/second.jpg'] } });
+  await ctx.pgClient.query(`INSERT INTO "MarketingEmailContact" ("Email", "Status", "UnsubscribeToken") VALUES ('contact1@example.com', 'active', 'tok1')`);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    if (url.startsWith('https://connect.squareup.com/v2/catalog/object/')) {
+      return { ok: true, status: 200, json: async () => ({ object: { id: 'ITEM-POST', item_data: { name: 'Test Movie' } } }) };
+    }
+    return originalFetch(url, opts);
+  };
+  const emailsSent = [];
+  sesHandlers.sendRawEmail = async (params) => { emailsSent.push(params); return { MessageId: 'mock-id' }; };
+  try {
+    const { status } = await ctx.request('POST', `/api/marketing/posts/${postId}/send-now`, { token: ctx.clientToken });
+    assert.equal(status, 200);
+    const raw = JSON.stringify(emailsSent[0]);
+    const decoded = Buffer.from(emailsSent[0].RawMessage?.Data || emailsSent[0].Content?.Raw?.Data || raw).toString().replace(/=\r?\n/g, '').replace(/=3D/g, '=');
+    const first = decoded.indexOf('https://img.example/first.jpg');
+    const second = decoded.indexOf('https://img.example/second.jpg');
+    assert.ok(first > -1 && second > first, 'both images, first one first');
   } finally {
     globalThis.fetch = originalFetch;
   }

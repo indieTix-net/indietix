@@ -7785,13 +7785,76 @@ async function resolveItemImageUrl(accessToken, item) {
   }
 }
 
+// ---- MARKETING POST IMAGES ----
+// A post can carry up to 10 images (Marketing Posts -> Edit, 2026-12-11):
+// PostContent.imageUrls in order, with imageUrl kept = the first so every
+// older reader keeps working. Same rule as marketingEngine's postImageUrls.
+const MAX_MARKETING_POST_IMAGES = 10;
+function marketingPostImageUrls(content) {
+  const list = Array.isArray(content?.imageUrls)
+    ? content.imageUrls.filter(url => typeof url === 'string' && url)
+    : [];
+  if (list.length) return list.slice(0, MAX_MARKETING_POST_IMAGES);
+  return content?.imageUrl ? [content.imageUrl] : [];
+}
+
+// Where this post's uploaded images live: uploadPosterToS3 names them
+// movie-posters/marketing_post_<ID>_<time>_<n>_poster.<ext> in the venue's
+// bucket. An edit may only keep the post's current images or use ones
+// uploaded for this post, so nobody can point a post at any other address.
+function marketingPostUploadPrefix(clientId, postId) {
+  const bucketName = globalConfig.S3_BUCKET_PREFIX + clientId.toLowerCase();
+  return `https://${bucketName}.s3.${globalConfig.AWS_REGION}.amazonaws.com/movie-posters/marketing_post_${postId}_`;
+}
+
+async function loadEditableMarketingPost(userPool, postId) {
+  const postResult = await userPool.query(`SELECT * FROM "MarketingPost" WHERE "ID" = $1`, [postId]);
+  if (postResult.rows.length === 0) return { status: 404, message: 'Post not found' };
+  const post = postResult.rows[0];
+  if (post.Status !== 'draft' && post.Status !== 'approved') {
+    return { status: 400, message: 'Only draft or approved posts can be edited' };
+  }
+  return { post };
+}
+
+// Uploads one image for a post (the Edit box sends them one at a time, each
+// well under Lambda's 6 MB request limit) and returns its address; nothing
+// changes on the post until the edit is saved with it in imageUrls.
+app.post('/api/marketing/posts/:postId/images', requireAuth, requirePermission('marketing'), async (req, res) => {
+  const { imageDataUrl } = req.body || {};
+  if (typeof imageDataUrl !== 'string' || !/^data:image\/[\w.+-]+;base64,/.test(imageDataUrl)) {
+    return res.status(400).json({ success: false, message: 'Choose an image file.' });
+  }
+  let userPool;
+  try {
+    userPool = await createDbConnection(req.user.dbName);
+    const loaded = await loadEditableMarketingPost(userPool, req.params.postId);
+    await userPool.end();
+    userPool = null;
+    if (!loaded.post) return res.status(loaded.status).json({ success: false, message: loaded.message });
+    const imageUrl = await uploadPosterToS3(
+      { dataUrl: imageDataUrl, filename: `marketing-post-${loaded.post.ID}-${Date.now()}-${crypto.randomInt(1000, 10000)}`, square: false },
+      req.user.dbName
+    );
+    return res.json({ success: true, imageUrl });
+  } catch (error) {
+    console.error('Error uploading marketing post image:', error);
+    if (userPool) await userPool.end();
+    return res.status(500).json({ success: false, message: "Couldn't upload that image. Try a JPEG or PNG." });
+  }
+});
+// ---- END MARKETING POST IMAGES ----
+
 // Edit a post's caption and/or image before it's sent. Restricted to
 // draft/approved -- editing something already sent doesn't make sense.
 // imageDataUrl (base64, from a file input) is optional; when provided it's
 // normalized + uploaded the same way movie posters are elsewhere
 // (uploadPosterToS3 -> normalizePosterImage), replacing PostContent.imageUrl.
+// imageUrls (array, in order, max 10) replaces the post's images; each must
+// be one the post already has or one uploaded for it through
+// POST /api/marketing/posts/:postId/images. An empty list removes them all.
 app.put('/api/marketing/posts/:postId', requireAuth, requirePermission('marketing'), async (req, res) => {
-  const { caption, imageDataUrl } = req.body;
+  const { caption, imageDataUrl, imageUrls } = req.body;
 
   let userPool;
   try {
@@ -7812,11 +7875,31 @@ app.put('/api/marketing/posts/:postId', requireAuth, requirePermission('marketin
     if (typeof caption === 'string' && caption.trim()) {
       newContent.caption = caption.trim();
     }
-    if (imageDataUrl) {
+    if (imageUrls !== undefined) {
+      if (!Array.isArray(imageUrls) || imageUrls.length > MAX_MARKETING_POST_IMAGES || imageUrls.some(url => typeof url !== 'string')) {
+        await userPool.end();
+        return res.status(400).json({ success: false, message: `A post can have up to ${MAX_MARKETING_POST_IMAGES} images.` });
+      }
+      const current = new Set(marketingPostImageUrls(post.PostContent));
+      const uploadPrefix = marketingPostUploadPrefix(req.user.dbName, post.ID);
+      if (imageUrls.some(url => !current.has(url) && !url.startsWith(uploadPrefix))) {
+        await userPool.end();
+        return res.status(400).json({ success: false, message: 'One of those images is not part of this post. Upload it again.' });
+      }
+      const unique = [...new Set(imageUrls)];
+      if (unique.length) {
+        newContent.imageUrls = unique;
+        newContent.imageUrl = unique[0];
+      } else {
+        delete newContent.imageUrls;
+        delete newContent.imageUrl;
+      }
+    } else if (imageDataUrl) {
       newContent.imageUrl = await uploadPosterToS3(
         { dataUrl: imageDataUrl, filename: `marketing-post-${post.ID}`, square: false },
         req.user.dbName
       );
+      delete newContent.imageUrls;
     }
 
     await userPool.query(
@@ -8249,7 +8332,10 @@ app.post('/api/marketing/posts/:postId/send-now', requireAuth, requirePermission
     // true for a digest -- the composed background+text image is set at
     // generation time); otherwise fall back to the Square item's own
     // catalog image automatically.
-    const imageUrl = post.PostContent?.imageUrl || (item ? await resolveItemImageUrl(clientConfig.SQUARE_ACCESS_TOKEN, item) : null);
+    const storedImages = marketingPostImageUrls(post.PostContent);
+    const fallbackImage = storedImages.length ? null : (item ? await resolveItemImageUrl(clientConfig.SQUARE_ACCESS_TOKEN, item) : null);
+    const images = storedImages.length ? storedImages : (fallbackImage ? [fallbackImage] : []);
+    const imageUrl = images[0] || null;
     const escapeForHtml = (str) => (str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
     let successCount = 0;
@@ -8261,7 +8347,7 @@ app.post('/api/marketing/posts/:postId/send-now', requireAuth, requirePermission
           : null;
         const body = `${caption}${unsubscribeUrl ? `\n\n---\nDon't want these emails? Unsubscribe: ${unsubscribeUrl}` : ''}`;
         const html = `
-          ${imageUrl ? `<img src="${imageUrl}" alt="" style="max-width:100%;border-radius:8px;margin-bottom:16px;">` : ''}
+          ${images.map(url => `<img src="${url}" alt="" style="display:block;max-width:100%;border-radius:8px;margin-bottom:16px;">`).join('')}
           <p style="font-size:16px;line-height:1.5;white-space:pre-wrap;">${escapeForHtml(caption)}</p>
           ${unsubscribeUrl ? `<hr style="margin:24px 0;border:none;border-top:1px solid #ddd;"><p style="font-size:12px;color:#888;"><a href="${unsubscribeUrl}">Unsubscribe</a> from these emails.</p>` : ''}
         `;

@@ -1444,6 +1444,21 @@ async function generatePlannedPosts(pgClient, clientConfig, now = new Date()) {
 
 const META_GRAPH_API_VERSION = 'v26.0';
 
+// ---- POST IMAGES ----
+// A post can carry several images (Marketing Posts -> Edit, 2026-12-11):
+// PostContent.imageUrls (in order) with imageUrl kept = the first, so older
+// readers keep working. Generated posts still have just imageUrl. Capped at
+// 10, Instagram's carousel limit.
+const MAX_POST_IMAGES = 10;
+function postImageUrls(content) {
+  const list = Array.isArray(content?.imageUrls)
+    ? content.imageUrls.filter(url => typeof url === 'string' && url)
+    : [];
+  if (list.length) return list.slice(0, MAX_POST_IMAGES);
+  return content?.imageUrl ? [content.imageUrl] : [];
+}
+// ---- END POST IMAGES ----
+
 // ---- META PAGE TOKEN ----
 // Page posts need the Page's own token. META_PAGE_ACCESS_TOKEN may be that,
 // or a user / Business system-user token with access to the Page (what
@@ -1469,9 +1484,31 @@ async function resolveMetaPageToken() {
 
 async function sendFacebookPost(post) {
   const caption = post.PostContent?.caption || '';
-  const imageUrl = post.PostContent?.imageUrl;
+  const images = postImageUrls(post.PostContent);
+  const imageUrl = images[0];
   const pageId = currentClientConfig.META_PAGE_ID;
   const token = await resolveMetaPageToken();
+
+  // Several images: each is uploaded to the Page unpublished, then one
+  // feed post attaches them all (Meta's documented multi-photo post).
+  if (images.length > 1) {
+    const mediaIds = [];
+    for (const url of images) {
+      const photoResponse = await fetch(`https://graph.facebook.com/${META_GRAPH_API_VERSION}/${pageId}/photos`, {
+        method: 'POST',
+        body: new URLSearchParams({ access_token: token, url, published: 'false' })
+      });
+      const photoData = await photoResponse.json();
+      if (!photoResponse.ok || !photoData.id) throw new Error(`Facebook photo upload failed (image ${mediaIds.length + 1} of ${images.length}): ${JSON.stringify(photoData.error || photoData)}`);
+      mediaIds.push(photoData.id);
+    }
+    const feedBody = new URLSearchParams({ access_token: token, message: caption });
+    mediaIds.forEach((id, index) => feedBody.append(`attached_media[${index}]`, JSON.stringify({ media_fbid: id })));
+    const feedResponse = await fetch(`https://graph.facebook.com/${META_GRAPH_API_VERSION}/${pageId}/feed`, { method: 'POST', body: feedBody });
+    const feedData = await feedResponse.json();
+    if (!feedResponse.ok) throw new Error(`Facebook post failed: ${JSON.stringify(feedData.error || feedData)}`);
+    return { platformPostId: feedData.id, facebookResponse: feedData };
+  }
 
   // With an image, /photos (caption goes on the photo); without one,
   // /feed (plain text post) -- a digest with no background configured
@@ -1502,11 +1539,15 @@ const INSTAGRAM_MIN_RATIO = 4 / 5;
 const INSTAGRAM_MAX_RATIO = 1.91;
 const INSTAGRAM_WIDTH = 1080;
 
-async function fitImageForInstagram(buffer) {
+// forcedRatio (a carousel): every image gets exactly that shape, since
+// Instagram crops a carousel's images to the first one's shape.
+async function fitImageForInstagram(buffer, forcedRatio = null) {
   const { width, height, format } = await sharp(buffer).metadata();
   const ratio = width / height;
-  if (format === 'jpeg' && ratio >= INSTAGRAM_MIN_RATIO && ratio <= INSTAGRAM_MAX_RATIO) return null;
-  const targetRatio = Math.min(INSTAGRAM_MAX_RATIO, Math.max(INSTAGRAM_MIN_RATIO, ratio));
+  if (forcedRatio) {
+    if (format === 'jpeg' && Math.abs(ratio - forcedRatio) / forcedRatio < 0.01) return null;
+  } else if (format === 'jpeg' && ratio >= INSTAGRAM_MIN_RATIO && ratio <= INSTAGRAM_MAX_RATIO) return null;
+  const targetRatio = forcedRatio || Math.min(INSTAGRAM_MAX_RATIO, Math.max(INSTAGRAM_MIN_RATIO, ratio));
   const canvasWidth = INSTAGRAM_WIDTH;
   const canvasHeight = Math.round(INSTAGRAM_WIDTH / targetRatio);
   const backdrop = await sharp(buffer)
@@ -1524,40 +1565,23 @@ async function fitImageForInstagram(buffer) {
     .toBuffer();
 }
 
-async function instagramImageUrl(imageUrl, clientId, postId) {
+async function instagramImageUrl(imageUrl, clientId, postId, { forcedRatio = null, index = null } = {}) {
   const response = await fetch(imageUrl);
   if (!response.ok) throw new Error(`Could not download the post image for Instagram (${response.status})`);
-  const fitted = await fitImageForInstagram(Buffer.from(await response.arrayBuffer()));
+  const fitted = await fitImageForInstagram(Buffer.from(await response.arrayBuffer()), forcedRatio);
   if (!fitted) return imageUrl;
   const region = process.env.AWS_REGION || 'us-east-2';
   const bucketName = `${currentClientConfig.S3_BUCKET_PREFIX}${clientId.toLowerCase()}`;
-  const key = `digest-generated/instagram_${postId}_${Date.now()}.jpg`;
+  const key = `digest-generated/instagram_${postId}${index === null ? '' : `_${index}`}_${Date.now()}.jpg`;
   await s3Client.send(new PutObjectCommand({ Bucket: bucketName, Key: key, Body: fitted, ContentType: 'image/jpeg' }));
   return `https://${bucketName}.s3.${region}.amazonaws.com/${key}`;
 }
 // ---- END INSTAGRAM IMAGE FIT ----
 
-async function sendInstagramPost(post, clientId) {
-  const caption = post.PostContent?.caption || '';
-  const igUserId = currentClientConfig.META_IG_BUSINESS_ID;
-  const token = currentClientConfig.META_PAGE_ACCESS_TOKEN;
-
-  if (!post.PostContent?.imageUrl) {
-    throw new Error('Instagram requires an image and this post has none (no digest background configured, or the source item has no Square image)');
-  }
-  const imageUrl = await instagramImageUrl(post.PostContent.imageUrl, clientId, post.ID);
-
-  const containerResponse = await fetch(`https://graph.facebook.com/${META_GRAPH_API_VERSION}/${igUserId}/media`, {
-    method: 'POST',
-    body: new URLSearchParams({ image_url: imageUrl, caption, access_token: token })
-  });
-  const containerData = await containerResponse.json();
-  if (!containerResponse.ok) throw new Error(`Instagram container creation failed: ${JSON.stringify(containerData.error || containerData)}`);
-  const creationId = containerData.id;
-
-  // Image containers are usually ready almost immediately, but Meta's own
-  // guidance is to poll status_code before publishing rather than assume --
-  // a handful of quick retries, not a long wait.
+// Image containers are usually ready almost immediately, but Meta's own
+// guidance is to poll status_code before publishing rather than assume --
+// a handful of quick retries, not a long wait.
+async function waitForInstagramContainer(creationId, token) {
   for (let attempt = 0; attempt < 5; attempt++) {
     const statusResponse = await fetch(
       `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${creationId}?fields=status_code&access_token=${encodeURIComponent(token)}`
@@ -1567,6 +1591,52 @@ async function sendInstagramPost(post, clientId) {
     if (statusData.status_code === 'ERROR') throw new Error(`Instagram container processing failed: ${JSON.stringify(statusData)}`);
     await new Promise(resolve => setTimeout(resolve, 2000));
   }
+}
+
+async function createInstagramContainer(igUserId, fields, token) {
+  const containerResponse = await fetch(`https://graph.facebook.com/${META_GRAPH_API_VERSION}/${igUserId}/media`, {
+    method: 'POST',
+    body: new URLSearchParams({ ...fields, access_token: token })
+  });
+  const containerData = await containerResponse.json();
+  if (!containerResponse.ok) throw new Error(`Instagram container creation failed: ${JSON.stringify(containerData.error || containerData)}`);
+  return containerData.id;
+}
+
+// A carousel's images all get Instagram's tallest allowed shape (4:5),
+// which suits posters; wider images are placed whole on it, never cropped.
+const INSTAGRAM_CAROUSEL_RATIO = INSTAGRAM_MIN_RATIO;
+
+async function sendInstagramPost(post, clientId) {
+  const caption = post.PostContent?.caption || '';
+  const igUserId = currentClientConfig.META_IG_BUSINESS_ID;
+  const token = currentClientConfig.META_PAGE_ACCESS_TOKEN;
+  const images = postImageUrls(post.PostContent);
+
+  if (!images.length) {
+    throw new Error('Instagram requires an image and this post has none (no digest background configured, or the source item has no Square image)');
+  }
+
+  let creationId;
+  let imageUrl;
+  let instagramImageUrls;
+  if (images.length > 1) {
+    instagramImageUrls = [];
+    const childIds = [];
+    for (let index = 0; index < images.length; index++) {
+      const fittedUrl = await instagramImageUrl(images[index], clientId, post.ID, { forcedRatio: INSTAGRAM_CAROUSEL_RATIO, index });
+      instagramImageUrls.push(fittedUrl);
+      const childId = await createInstagramContainer(igUserId, { image_url: fittedUrl, is_carousel_item: 'true' }, token);
+      await waitForInstagramContainer(childId, token);
+      childIds.push(childId);
+    }
+    imageUrl = instagramImageUrls[0];
+    creationId = await createInstagramContainer(igUserId, { media_type: 'CAROUSEL', children: childIds.join(','), caption }, token);
+  } else {
+    imageUrl = await instagramImageUrl(images[0], clientId, post.ID);
+    creationId = await createInstagramContainer(igUserId, { image_url: imageUrl, caption }, token);
+  }
+  await waitForInstagramContainer(creationId, token);
 
   const publishResponse = await fetch(`https://graph.facebook.com/${META_GRAPH_API_VERSION}/${igUserId}/media_publish`, {
     method: 'POST',
@@ -1575,7 +1645,7 @@ async function sendInstagramPost(post, clientId) {
   const publishData = await publishResponse.json();
   if (!publishResponse.ok) throw new Error(`Instagram publish failed: ${JSON.stringify(publishData.error || publishData)}`);
 
-  return { platformPostId: publishData.id, instagramResponse: publishData, instagramImageUrl: imageUrl };
+  return { platformPostId: publishData.id, instagramResponse: publishData, instagramImageUrl: imageUrl, ...(instagramImageUrls ? { instagramImageUrls } : {}) };
 }
 
 // TikTok access tokens expire in ~24h; the refresh token lasts ~365 days
@@ -1632,10 +1702,10 @@ async function sendTikTokPost(pgClient, post, clientId) {
   await refreshTikTokToken(pgClient, clientId);
 
   const caption = post.PostContent?.caption || '';
-  const imageUrl = post.PostContent?.imageUrl;
+  const images = postImageUrls(post.PostContent);
   const token = currentClientConfig.TIKTOK_ACCESS_TOKEN;
 
-  if (!imageUrl) {
+  if (!images.length) {
     throw new Error('TikTok requires an image and this post has none (no digest background configured, or the source item has no Square image)');
   }
 
@@ -1669,7 +1739,7 @@ async function sendTikTokPost(pgClient, post, clientId) {
       },
       source_info: {
         source: 'PULL_FROM_URL',
-        photo_images: [imageUrl],
+        photo_images: images,
         photo_cover_index: 0
       }
     })
@@ -1721,7 +1791,10 @@ async function sendEmailPost(pgClient, post, item, clientId) {
   const sender = currentClientConfig.SENDER_EMAIL;
   const baseUrl = currentClientConfig.STATIC_WEBSITE_URL;
 
-  const imageUrl = post.PostContent?.imageUrl || (item ? await resolveItemImageUrl(item) : null);
+  const storedImages = postImageUrls(post.PostContent);
+  const fallbackImage = storedImages.length ? null : (item ? await resolveItemImageUrl(item) : null);
+  const images = storedImages.length ? storedImages : (fallbackImage ? [fallbackImage] : []);
+  const imageUrl = images[0] || null;
   const escapeForHtml = (str) => (str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
   let successCount = 0;
@@ -1733,7 +1806,7 @@ async function sendEmailPost(pgClient, post, item, clientId) {
         : null;
       const body = `${caption}${unsubscribeUrl ? `\n\n---\nDon't want these emails? Unsubscribe: ${unsubscribeUrl}` : ''}`;
       const html = `
-        ${imageUrl ? `<img src="${imageUrl}" alt="" style="max-width:100%;border-radius:8px;margin-bottom:16px;">` : ''}
+        ${images.map(url => `<img src="${url}" alt="" style="display:block;max-width:100%;border-radius:8px;margin-bottom:16px;">`).join('')}
         <p style="font-size:16px;line-height:1.5;white-space:pre-wrap;">${escapeForHtml(caption)}</p>
         ${unsubscribeUrl ? `<hr style="margin:24px 0;border:none;border-top:1px solid #ddd;"><p style="font-size:12px;color:#888;"><a href="${unsubscribeUrl}">Unsubscribe</a> from these emails.</p>` : ''}
       `;
@@ -1882,6 +1955,8 @@ export {
   getPriceRange,
   formatShowtime,
   buildTemplateCaption,
+  postImageUrls,
+  MAX_POST_IMAGES,
   storyFirstDescription,
   generateAiCaption,
   computePlannedPostSlots,

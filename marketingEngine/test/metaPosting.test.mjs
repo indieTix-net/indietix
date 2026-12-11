@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { mockClient } from 'aws-sdk-client-mock';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
-import { resolveMetaPageToken, sendFacebookPost, fitImageForInstagram, sendInstagramPost, __setCurrentClientConfigForTesting } from '../src/index.mjs';
+import { resolveMetaPageToken, sendFacebookPost, fitImageForInstagram, sendInstagramPost, sendTikTokPost, postImageUrls, __setCurrentClientConfigForTesting } from '../src/index.mjs';
 
 const s3Mock = mockClient(S3Client);
 const originalFetch = globalThis.fetch;
@@ -102,4 +102,101 @@ test('sendInstagramPost: an image already in range is published as-is, nothing u
   await sendInstagramPost({ ID: 43, PostContent: { caption: 'x', imageUrl: 'https://img.example/square.jpg' } }, 'M5E5N7KAHZA7Q');
   assert.equal(containerImage, 'https://img.example/square.jpg');
   assert.equal(s3Mock.commandCalls(PutObjectCommand).length, 0);
+});
+
+// ---- several images per post ----
+
+test('postImageUrls: imageUrls wins (in order, max 10); else imageUrl; else none', () => {
+  assert.deepEqual(postImageUrls({ imageUrl: 'a', imageUrls: ['b', '', null, 'c'] }), ['b', 'c']);
+  assert.deepEqual(postImageUrls({ imageUrl: 'a' }), ['a']);
+  assert.deepEqual(postImageUrls({ imageUrl: 'a', imageUrls: [] }), ['a']);
+  assert.deepEqual(postImageUrls({}), []);
+  assert.equal(postImageUrls({ imageUrls: Array.from({ length: 12 }, (_, i) => `u${i}`) }).length, 10);
+});
+
+test('sendFacebookPost: several images are uploaded unpublished, then one feed post attaches them in order', async () => {
+  const calls = [];
+  let photo = 0;
+  globalThis.fetch = async (url, options) => {
+    const body = options?.body ? [...options.body.entries()] : null;
+    calls.push({ url, body });
+    if (/fields=access_token/.test(url)) return jsonResponse({ access_token: 'page-token' });
+    if (/\/photos$/.test(url)) return jsonResponse({ id: `photo-${++photo}` });
+    if (/\/feed$/.test(url)) return jsonResponse({ id: 'page-123_post-9' });
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  const result = await sendFacebookPost({ PostContent: { caption: 'Two pics', imageUrl: 'https://img.example/a.jpg', imageUrls: ['https://img.example/a.jpg', 'https://img.example/b.jpg'] } });
+  assert.equal(result.platformPostId, 'page-123_post-9');
+  const uploads = calls.filter(c => /\/photos$/.test(c.url)).map(c => Object.fromEntries(c.body));
+  assert.deepEqual(uploads.map(u => [u.url, u.published, u.access_token]), [
+    ['https://img.example/a.jpg', 'false', 'page-token'],
+    ['https://img.example/b.jpg', 'false', 'page-token']
+  ]);
+  const feed = Object.fromEntries(calls.find(c => /\/feed$/.test(c.url)).body);
+  assert.equal(feed.message, 'Two pics');
+  assert.equal(feed['attached_media[0]'], JSON.stringify({ media_fbid: 'photo-1' }));
+  assert.equal(feed['attached_media[1]'], JSON.stringify({ media_fbid: 'photo-2' }));
+});
+
+test('sendFacebookPost: a failed photo upload in a multi-image post fails the post with which image', async () => {
+  globalThis.fetch = async (url) => {
+    if (/fields=access_token/.test(url)) return jsonResponse({ access_token: 'page-token' });
+    if (/\/photos$/.test(url)) return jsonResponse({ error: { message: 'bad image' } }, false);
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  await assert.rejects(() => sendFacebookPost({ PostContent: { caption: 'x', imageUrls: ['https://img.example/a.jpg', 'https://img.example/b.jpg'] } }), /image 1 of 2.*bad image/);
+});
+
+test('fitImageForInstagram: a forced ratio puts every image on the same 4:5 shape', async () => {
+  const wide = await sharp(await fitImageForInstagram(await image(1600, 900), 4 / 5)).metadata();
+  assert.deepEqual([wide.width, wide.height], [1080, 1350]);
+  assert.equal(await fitImageForInstagram(await image(1080, 1350), 4 / 5), null);
+  assert.notEqual(await fitImageForInstagram(await image(1000, 1000), 4 / 5), null);
+});
+
+test('sendInstagramPost: several images become a carousel, all fitted to 4:5, caption on the carousel only', async () => {
+  s3Mock.on(PutObjectCommand).resolves({});
+  const poster = await image(800, 1200);
+  const wide = await image(1600, 900);
+  const containers = [];
+  let published;
+  globalThis.fetch = async (url, options) => {
+    if (url === 'https://img.example/poster.jpg') return { ok: true, arrayBuffer: async () => poster };
+    if (url === 'https://img.example/wide.jpg') return { ok: true, arrayBuffer: async () => wide };
+    if (/\/ig-456\/media$/.test(url)) { containers.push(Object.fromEntries(options.body)); return jsonResponse({ id: `c-${containers.length}` }); }
+    if (/fields=status_code/.test(url)) return jsonResponse({ status_code: 'FINISHED' });
+    if (/media_publish$/.test(url)) { published = Object.fromEntries(options.body); return jsonResponse({ id: 'ig-carousel-1' }); }
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  const result = await sendInstagramPost({ ID: 50, PostContent: { caption: 'Swipe!', imageUrls: ['https://img.example/poster.jpg', 'https://img.example/wide.jpg'] } }, 'M5E5N7KAHZA7Q');
+
+  assert.equal(result.platformPostId, 'ig-carousel-1');
+  assert.equal(containers.length, 3);
+  assert.equal(containers[0].is_carousel_item, 'true');
+  assert.equal(containers[1].is_carousel_item, 'true');
+  assert.equal(containers[0].caption, undefined);
+  assert.deepEqual([containers[2].media_type, containers[2].children, containers[2].caption], ['CAROUSEL', 'c-1,c-2', 'Swipe!']);
+  assert.equal(published.creation_id, 'c-3');
+  const uploads = s3Mock.commandCalls(PutObjectCommand).map(call => call.args[0].input);
+  assert.equal(uploads.length, 2);
+  assert.match(uploads[0].Key, /^digest-generated\/instagram_50_0_\d+\.jpg$/);
+  assert.match(uploads[1].Key, /^digest-generated\/instagram_50_1_\d+\.jpg$/);
+  for (const upload of uploads) {
+    const meta = await sharp(upload.Body).metadata();
+    assert.deepEqual([meta.width, meta.height], [1080, 1350]);
+  }
+  assert.equal(result.instagramImageUrls.length, 2);
+});
+
+test('sendTikTokPost: sends every image as the photo post, in order', async () => {
+  __setCurrentClientConfigForTesting({ TIKTOK_ACCESS_TOKEN: 'tt-token' });
+  let initBody;
+  globalThis.fetch = async (url, options) => {
+    if (/creator_info/.test(url)) return jsonResponse({ data: { privacy_level_options: ['PUBLIC_TO_EVERYONE'] }, error: { code: 'ok' } });
+    if (/content\/init/.test(url)) { initBody = JSON.parse(options.body); return jsonResponse({ data: { publish_id: 'pub-1' }, error: { code: 'ok' } }); }
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  const result = await sendTikTokPost(null, { PostContent: { caption: 'x', imageUrls: ['https://img.example/a.jpg', 'https://img.example/b.jpg'] } }, 'M5E5N7KAHZA7Q');
+  assert.equal(result.platformPostId, 'pub-1');
+  assert.deepEqual(initBody.source_info.photo_images, ['https://img.example/a.jpg', 'https://img.example/b.jpg']);
 });
