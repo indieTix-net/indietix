@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { slugify, getPurchaseUrl, getPriceRange, formatShowtime, buildTemplateCaption } from '../src/index.mjs';
+import { slugify, getPurchaseUrl, getPriceRange, formatShowtime, buildTemplateCaption, storyFirstDescription } from '../src/index.mjs';
 
 test('slugify: lowercases and replaces non-alphanumeric runs with a single hyphen', () => {
   assert.equal(slugify('Digger (2026)!'), 'digger-2026-');
@@ -121,4 +121,26 @@ test('buildTemplateCaption: starts with the Square description (no canned headli
 test('buildTemplateCaption: no description still gives a clean single-paragraph caption', () => {
   const caption = buildTemplateCaption({ item: { id: 'x', item_data: { name: 'House (1977)' } }, channel: 'instagram', clientConfig: { WEB_HEADER_COMPANY: 'Liberty Hall' }, scheduledFor: new Date(), window: { showtimes: [] }, templateIndex: 2, isLastChance: false });
   assert.equal(caption, 'Now showing: House (1977).');
+});
+
+test('buildTemplateCaption: a film puts its plot first, then rating/genre/runtime/director/cast, then the ticket line', () => {
+  const item = {
+    id: 'film',
+    item_data: {
+      name: 'Nosferatu (1922)',
+      description: 'Rating: Not Rated\nGenre: Fantasy, Horror\nRuntime: 94 min\n\nVampire Count Orlok expresses interest in a new residence.\n\nDirector: F.W. Murnau\nCast: Max Schreck, Gustav von Wangenheim'
+    }
+  };
+  const caption = buildTemplateCaption({ item, channel: 'facebook', clientConfig: { WEB_HEADER_COMPANY: 'Liberty Hall', ECOMMERCE_SITE_URL: 'https://shop.example.com' }, scheduledFor: new Date(), window: { showtimes: [] }, templateIndex: 0, isLastChance: false });
+  const parts = caption.split('\n\n');
+  assert.equal(parts[0], 'Vampire Count Orlok expresses interest in a new residence.');
+  assert.equal(parts[1], 'Rating: Not Rated\nGenre: Fantasy, Horror\nRuntime: 94 min\nDirector: F.W. Murnau\nCast: Max Schreck, Gustav von Wangenheim');
+  assert.match(parts[2], /^Get tickets: https:\/\/shop\.example\.com/);
+  assert.equal(parts.length, 3);
+});
+
+test('storyFirstDescription: leaves descriptions without fact lines, or with only facts, alone', () => {
+  assert.equal(storyFirstDescription('Doors 6:30\n\nShow 7-9pm'), 'Doors 6:30\n\nShow 7-9pm');
+  assert.equal(storyFirstDescription('Rating: R\nGenre: Drama'), 'Rating: R\nGenre: Drama');
+  assert.equal(storyFirstDescription('Genre: Jazz Night is back!'), 'Genre: Jazz Night is back!');
 });

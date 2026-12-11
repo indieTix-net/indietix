@@ -15,7 +15,7 @@ The **Marketing Schedule** plans posts for each movie or event on email, Faceboo
 
 **Marketing Posts** has four tabs: **Needs review** (drafts) and **Scheduled** (approved) list the soonest first; **Sent** and **Problems** (failed or skipped) list the newest first. Posts are grouped by show, a page at a time, and can be narrowed by show, channel, dates or caption text. Sent posts are kept as history and can't be deleted.
 
-- Captions start from the item's Square description, followed by the price and ticket link. They can be written by AI instead, if turned on for that schedule.
+- Captions start from the item's Square description, followed by the price and ticket link. For a movie, the plot comes first, then its rating, genre, runtime, director and cast, then the ticket link. They can be written by AI instead, if turned on for that schedule.
 - The picture is the item's image in Square. Instagram pictures are fitted to Instagram's allowed shape automatically.
 - **Weekly Digest** sends a "what's playing" roundup on the day and time you choose.
 - **Facebook and Instagram** need the venue's Meta Page Access Token, Facebook Page ID and Instagram Business Account ID in **Client Settings → Social Media Integration**. Instagram must be a business or creator account linked to the Facebook Page.
