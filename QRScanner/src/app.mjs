@@ -7907,68 +7907,79 @@ function reportDatesBetween(from, to) {
   return dates;
 }
 
+// Builds the RTS CSV (+ FRG XML when EBOR_THEATRE_NO is set) for every
+// date from..to with the venue's own report functions. Shared by the page's
+// route and the API's /v1/box-office-reports. Needs the venue's config in
+// globalConfig (getClientConfiguration). Returns { error: { status, code,
+// message } } for a request it can't build, else { from, to, theaterId,
+// eborTheatreNo, days, files }.
+async function buildBoxOfficeReports(pool, fromValue, toValue) {
+  const from = String(fromValue || '');
+  const to = String(toValue || from);
+  if (!isReportDate(from) || !isReportDate(to)) {
+    return { error: { status: 400, code: 'invalid_date', message: 'Pick a start date (and an end date for a range).' } };
+  }
+  if (to < from) {
+    return { error: { status: 400, code: 'invalid_date', message: 'The end date is before the start date.' } };
+  }
+  const dates = reportDatesBetween(from, to);
+  if (dates.length > BOX_OFFICE_MAX_DAYS) {
+    return { error: { status: 400, code: 'range_too_long', message: `Pick ${BOX_OFFICE_MAX_DAYS} days or fewer at a time.` } };
+  }
+  // Same defaults and query as the nightly job.
+  const theaterId = globalConfig.THEATER_ID || '00000';
+  const theaterName = globalConfig.THEATER_NAME || 'Unknown Theater';
+  const eborTheatreNo = globalConfig.EBOR_THEATRE_NO || '';
+  const sqlQuery = globalConfig.SQL_QUERY || 'SELECT * FROM get_bdor_grouped_for_date($1, $2, $3)';
+  if (!sqlQuery.includes('get_bdor_grouped_for_date')) {
+    return { error: { status: 409, code: 'custom_report_query', message: 'This venue’s nightly report uses a custom query, so it can’t be built here.' } };
+  }
+
+  const files = [];
+  const days = [];
+  for (const date of dates) {
+    const names = boxOfficeFileNames(date, theaterId, eborTheatreNo);
+    const rts = await pool.query(sqlQuery, [theaterId, theaterName, date]);
+    files.push({ name: names.rts, content: buildRtsCsv(rts.rows) });
+    const day = {
+      date,
+      rtsFile: names.rts,
+      rows: rts.rows.length,
+      showtimes: new Set(rts.rows.map(r => `${r['Title']}|${r['Showtime']}|${r['Screen']}`)).size,
+      tickets: rts.rows.reduce((sum, r) => sum + Number(r.Sold || 0), 0),
+      gross: Number(rts.rows.reduce((sum, r) => sum + Number(r.Gross || 0), 0).toFixed(2)),
+      frgFile: null,
+      titles: 0
+    };
+    if (eborTheatreNo) {
+      const ebor = await pool.query('SELECT * FROM public.get_ebor_engagements_for_date($1, $2)', [eborTheatreNo, date]);
+      files.push({ name: names.frg, content: buildEborXml(ebor.rows, date, eborTheatreNo) });
+      day.frgFile = names.frg;
+      day.titles = ebor.rows.length;
+    }
+    days.push(day);
+  }
+  return { from, to, theaterId, eborTheatreNo, days, files };
+}
+
+const boxOfficeZipName = (from, to) => (from === to ? `box-office-${from}.zip` : `box-office-${from}-to-${to}.zip`);
+
 app.get('/api/box-office-reports', requireAuth, requirePermission('edit'), async (req, res) => {
   // Venue-wide totals: a sub-user limited to some events doesn't get them.
   if (hasDataFilter(req)) {
     return res.status(403).json({ success: false, returnStatus: 'failed_forbidden', message: 'Box office reports cover every show, so they aren’t available to logins limited to some events.' });
   }
-  const from = String(req.query.from || '');
-  const to = String(req.query.to || from);
-  if (!isReportDate(from) || !isReportDate(to)) {
-    return res.status(400).json({ success: false, message: 'Pick a start date (and an end date for a range).' });
-  }
-  if (to < from) {
-    return res.status(400).json({ success: false, message: 'The end date is before the start date.' });
-  }
-  const dates = reportDatesBetween(from, to);
-  if (dates.length > BOX_OFFICE_MAX_DAYS) {
-    return res.status(400).json({ success: false, message: `Pick ${BOX_OFFICE_MAX_DAYS} days or fewer at a time.` });
-  }
-
   let userPool;
   try {
     userPool = await createDbConnection(req.user.dbName);
     await getClientConfiguration(userPool, req.user.dbName);
-    // Same defaults and query as the nightly job.
-    const theaterId = globalConfig.THEATER_ID || '00000';
-    const theaterName = globalConfig.THEATER_NAME || 'Unknown Theater';
-    const eborTheatreNo = globalConfig.EBOR_THEATRE_NO || '';
-    const sqlQuery = globalConfig.SQL_QUERY || 'SELECT * FROM get_bdor_grouped_for_date($1, $2, $3)';
-    if (!sqlQuery.includes('get_bdor_grouped_for_date')) {
-      await userPool.end();
-      return res.status(409).json({ success: false, message: 'This venue’s nightly report uses a custom query, so it can’t be built here.' });
-    }
-
-    const files = [];
-    const days = [];
-    for (const date of dates) {
-      const names = boxOfficeFileNames(date, theaterId, eborTheatreNo);
-      const rts = await userPool.query(sqlQuery, [theaterId, theaterName, date]);
-      files.push({ name: names.rts, content: buildRtsCsv(rts.rows) });
-      const day = {
-        date,
-        rtsFile: names.rts,
-        rows: rts.rows.length,
-        showtimes: new Set(rts.rows.map(r => `${r['Title']}|${r['Showtime']}|${r['Screen']}`)).size,
-        tickets: rts.rows.reduce((sum, r) => sum + Number(r.Sold || 0), 0),
-        gross: Number(rts.rows.reduce((sum, r) => sum + Number(r.Gross || 0), 0).toFixed(2)),
-        frgFile: null,
-        titles: 0
-      };
-      if (eborTheatreNo) {
-        const ebor = await userPool.query('SELECT * FROM public.get_ebor_engagements_for_date($1, $2)', [eborTheatreNo, date]);
-        files.push({ name: names.frg, content: buildEborXml(ebor.rows, date, eborTheatreNo) });
-        day.frgFile = names.frg;
-        day.titles = ebor.rows.length;
-      }
-      days.push(day);
-    }
+    const report = await buildBoxOfficeReports(userPool, req.query.from, req.query.to);
     await userPool.end();
-
-    const fileName = from === to ? `box-office-${from}.zip` : `box-office-${from}-to-${to}.zip`;
+    if (report.error) return res.status(report.error.status).json({ success: false, message: report.error.message });
+    const { from, to, theaterId, eborTheatreNo, days, files } = report;
     return res.json({
       success: true, from, to, theaterId, eborTheatreNo: eborTheatreNo || null,
-      days, fileName, zip: buildZip(files).toString('base64')
+      days, fileName: boxOfficeZipName(from, to), zip: buildZip(files).toString('base64')
     });
   } catch (error) {
     console.error('Error building box office reports:', error);
@@ -8792,7 +8803,7 @@ app.get('/api/public/email-unsubscribe', async (req, res) => {
 // - Buyer contact info (name/email/phone) only with the 'orders:pii' scope.
 // - API keys can only check in real tickets, never skeleton keys.
 
-const V1_SCOPES = ['showtimes:read', 'tickets:read', 'orders:read', 'orders:pii', 'reports:read', 'checkin:write'];
+const V1_SCOPES = ['showtimes:read', 'tickets:read', 'orders:read', 'orders:pii', 'reports:read', 'box-office:read', 'checkin:write'];
 const V1_RATE_LIMIT_PER_MINUTE = 120;
 const V1_PAGE_DEFAULT = 50;
 const V1_PAGE_MAX = 200;
@@ -9360,6 +9371,49 @@ app.get('/v1/reports/sales', requireApiKey, requireScope('reports:read'), async 
     return v1Error(res, 500, 'server_error', 'Something went wrong');
   }
 });
+
+// ---- V1 BOX OFFICE REPORTS ----
+// The Box Office Reports page's files over the API, for reporting services
+// and box office staff who'd rather pull them: GET /v1/box-office-reports
+// ?from=&to= (<= 62 days, venue-local showtime dates), scope
+// 'box-office:read'. Default: each file's text (RTS CSV, FRG XML when the
+// venue has an EBOR theatre number) plus per-day totals; format=zip gives
+// the same files as one base64 .zip. The report covers every show, so keys
+// limited to some events are refused. Built live, like the page.
+app.get('/v1/box-office-reports', requireApiKey, requireScope('box-office:read'), async (req, res) => {
+  if (hasDataFilter(req)) {
+    return v1Error(res, 403, 'forbidden', 'Box office reports cover every show, so keys limited to some events can’t read them');
+  }
+  const format = req.query.format ?? 'json';
+  if (!['json', 'zip'].includes(format)) return v1Error(res, 400, 'invalid_format', "format must be 'json' or 'zip'");
+  try {
+    const report = await buildBoxOfficeReports(req.v1Pool, req.query.from ?? venueToday(), req.query.to);
+    if (report.error) return v1Error(res, report.error.status, report.error.code, report.error.message);
+    const { from, to, theaterId, eborTheatreNo, days, files } = report;
+    const data = {
+      from, to, theater_id: theaterId, ebor_theatre_no: eborTheatreNo || null,
+      days: days.map(d => ({
+        date: d.date, rts_file: d.rtsFile, frg_file: d.frgFile,
+        rows: d.rows, showtimes: d.showtimes, tickets: d.tickets, gross: d.gross, titles: d.titles
+      }))
+    };
+    if (format === 'zip') {
+      data.file_name = boxOfficeZipName(from, to);
+      data.zip_base64 = buildZip(files).toString('base64');
+    } else {
+      data.files = files.map(f => ({
+        name: f.name,
+        content_type: f.name.endsWith('.xml') ? 'application/xml' : 'text/csv',
+        content: f.content
+      }));
+    }
+    return res.json({ data });
+  } catch (error) {
+    console.error('[v1] box office reports error:', error);
+    return v1Error(res, 500, 'server_error', 'Something went wrong');
+  }
+});
+// ---- END V1 BOX OFFICE REPORTS ----
 
 // Unknown /v1 paths answer in the v1 error shape, not Express's HTML 404.
 app.use('/v1', (req, res) => v1Error(res, 404, 'not_found', 'No such endpoint'));
