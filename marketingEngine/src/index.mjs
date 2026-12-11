@@ -567,6 +567,22 @@ function cleanDescription(description) {
     .trim();
 }
 
+// ---- CAPTION ORDER: story first, then the film's facts ----
+// Add Movie writes a film's Square description as "Rating / Genre /
+// Runtime", then the plot, then "Director / Cast". In a caption the plot
+// comes first, then those fact lines together, then the ticket line
+// (user, 2026-12-11). Text with no fact lines (events, hand-written
+// descriptions) is unchanged, and so is a description that is only facts.
+const CAPTION_FACT_LINE = /^(Rating|Rated|Genre|Runtime|Director|Cast):\s*\S/i;
+function storyFirstDescription(description) {
+  const lines = description.split('\n');
+  const facts = lines.filter(line => CAPTION_FACT_LINE.test(line));
+  const story = lines.filter(line => !CAPTION_FACT_LINE.test(line)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (!facts.length || !story) return description;
+  return `${story}\n\n${facts.join('\n')}`;
+}
+// ---- end CAPTION ORDER ----
+
 function buildTemplateCaption({ item, channel, clientConfig, scheduledFor, window, templateIndex, isLastChance }) {
   const title = item.item_data?.name || '(untitled)';
   const venueName = clientConfig.WEB_HEADER_COMPANY || 'us';
@@ -594,7 +610,7 @@ function buildTemplateCaption({ item, channel, clientConfig, scheduledFor, windo
     const templateFn = CAMPAIGN_TEMPLATES[templateIndex % CAMPAIGN_TEMPLATES.length];
     headline = templateFn({ title, venueName, priceLine: '', linkLine: '', descriptorLine });
   }
-  const description = cleanDescription(item.item_data?.description);
+  const description = storyFirstDescription(cleanDescription(item.item_data?.description));
   const ticketLine = `${priceLine}${linkLine}`.trim();
   const text = [description || headline.replace(/\s+/g, ' ').trim(), ticketLine].filter(Boolean).join('\n\n');
 
@@ -1866,6 +1882,7 @@ export {
   getPriceRange,
   formatShowtime,
   buildTemplateCaption,
+  storyFirstDescription,
   generateAiCaption,
   computePlannedPostSlots,
   upsertPlannedPosts,
