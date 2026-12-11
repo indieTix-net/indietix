@@ -78,15 +78,20 @@
             </div>
             <div class="modal-body">
                 <div class="mb-3">
-                    <div class="form-label">Images</div>
+                    <div class="form-label">Images and video</div>
                     <div id="edit-post-images" class="edit-images"></div>
-                    <div id="edit-post-image-empty" class="text-muted small">No images. Facebook posts text only; Instagram and TikTok need at least one.</div>
-                    <div class="d-flex align-items-center gap-2 mt-2">
+                    <div id="edit-post-image-empty" class="text-muted small">No images or video. Facebook posts text only; Instagram and TikTok need at least one.</div>
+                    <div class="d-flex align-items-center flex-wrap gap-2 mt-2">
                         <label for="edit-post-image-upload" class="btn btn-outline-secondary btn-sm mb-0">Add Images&hellip;</label>
                         <input type="file" id="edit-post-image-upload" accept="image/*" multiple style="display:none;">
+                        <label for="edit-post-video-upload" class="btn btn-outline-secondary btn-sm mb-0">Add Video&hellip;</label>
+                        <input type="file" id="edit-post-video-upload" accept="video/mp4,video/quicktime,.mp4,.mov" style="display:none;">
                         <span id="edit-post-image-count" class="text-muted small"></span>
                     </div>
                     <div id="edit-post-image-note" class="text-muted small mt-1"></div>
+                    <div id="edit-post-video-progress" class="progress mt-2 d-none" role="progressbar" aria-label="Video upload" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                        <div class="progress-bar" style="width: 0%"></div>
+                    </div>
                 </div>
                 <div class="mb-3">
                     <label for="edit-post-caption" class="form-label">Caption</label>

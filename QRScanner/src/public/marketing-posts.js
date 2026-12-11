@@ -213,6 +213,9 @@
             return `Posted to ${escapeHtml(CHANNEL_LABELS[post.Channel] || post.Channel)}`;
         }
         if (post.FailureReason) return escapeHtml(post.FailureReason);
+        if (content.instagramPending || content.tiktokPending) {
+            return `${content.tiktokPending ? 'TikTok' : 'Instagram'} is processing the video; it posts when that's done.`;
+        }
         if (content.dryRun) return 'Dry run: the sender isn’t set up yet';
         return '';
     }
@@ -230,7 +233,9 @@
         if (post.Status === 'approved' && post.Channel === 'email') {
             actions.push(`<button type="button" class="btn btn-sm btn-success" data-action="send-now" data-id="${post.ID}">Send Now</button>`);
         }
-        if (post.Status === 'draft' || post.Status === 'approved') {
+        // A video Instagram/TikTok is already processing can't be changed.
+        const processing = !!(content.instagramPending || content.tiktokPending);
+        if ((post.Status === 'draft' || post.Status === 'approved') && !processing) {
             actions.push(`<button type="button" class="btn btn-sm btn-outline-secondary" data-action="edit" data-id="${post.ID}">Edit</button>`);
         }
         if (post.Status !== 'sent') {
@@ -240,9 +245,12 @@
         const checkbox = post.Status === 'draft'
             ? `<input type="checkbox" class="form-check-input post-select" data-id="${post.ID}" aria-label="Select this post"${selected.has(post.ID) ? ' checked' : ''}>`
             : '';
-        const images = postImages(content);
-        const thumb = images.length
-            ? `<div class="post-thumb-wrap"><img class="post-thumb" src="${escapeAttr(images[0])}" alt="" loading="lazy">${images.length > 1 ? `<span class="post-thumb-count" title="${images.length} images">${images.length}</span>` : ''}</div>`
+        const media = postMedia(content);
+        const first = media[0];
+        const thumbSrc = first ? (first.kind === 'video' ? first.stillUrl : first.url) : null;
+        const hasVideo = media.some(m => m.kind === 'video');
+        const thumb = media.length
+            ? `<div class="post-thumb-wrap">${thumbSrc ? `<img class="post-thumb" src="${escapeAttr(thumbSrc)}" alt="" loading="lazy">` : '<div class="post-thumb post-thumb-empty"></div>'}${hasVideo ? '<span class="post-thumb-video" title="Has a video">&#9654;</span>' : ''}${media.length > 1 ? `<span class="post-thumb-count" title="${media.length} images and videos">${media.length}</span>` : ''}</div>`
             : '<div class="post-thumb post-thumb-empty"></div>';
         const tags = [
             `<span class="channel-badge post-channel">${escapeHtml(CHANNEL_LABELS[post.Channel] || post.Channel)}</span>`,
@@ -425,6 +433,20 @@
         return content?.imageUrl ? [content.imageUrl] : [];
     }
 
+    // Images and the one video in order (the video sits at videoPosition).
+    // Same rule as the server's marketingPostMedia.
+    function postMedia(content) {
+        const media = postImages(content).map(url => ({ kind: 'image', url }));
+        if (content?.videoUrl) {
+            const wanted = Number.isInteger(content.videoPosition) ? content.videoPosition : 0;
+            media.splice(Math.min(Math.max(wanted, 0), media.length), 0, {
+                kind: 'video', url: content.videoUrl, stillUrl: content.videoStillUrl || null,
+                durationSec: content.videoDurationSec, width: content.videoWidth, height: content.videoHeight
+            });
+        }
+        return media.slice(0, MAX_POST_IMAGES);
+    }
+
     // What each channel does with several images.
     const MULTI_IMAGE_NOTES = {
         facebook: 'Several images post as one Facebook post with all of them.',
@@ -432,49 +454,103 @@
         tiktok: 'Several images post as a TikTok photo post.',
         email: 'Every image appears in the email, in this order.'
     };
+    // And with a video. Facebook and TikTok take images OR one video.
+    const VIDEO_NOTES = {
+        facebook: 'Posts as a Facebook video.',
+        tiktok: 'Posts as a TikTok video. TikTok takes a few minutes to process it.',
+        instagram: 'Posts as a Reel (tall 9:16 looks best). Instagram takes a few minutes to process a video, so it can post up to an hour after its time.',
+        instagramMixed: 'Posts as a carousel with the video in it, in this order. Instagram takes a few minutes to process a video, so it can post up to an hour after its time.',
+        email: 'Email can’t play video: it shows a picture from the video that opens it, plus a Watch the video link.'
+    };
+    const ONE_KIND_CHANNELS = new Set(['facebook', 'tiktok']);
+    const CHANNEL_NAMES = { facebook: 'Facebook', tiktok: 'TikTok', instagram: 'Instagram', email: 'Email' };
+    const VIDEO_TYPES = ['video/mp4', 'video/quicktime'];
+    const VIDEO_MAX_BYTES = 300 * 1024 * 1024; // Instagram's Reel limit, the smallest of the three
+    const VIDEO_MIN_SEC = 3;
+    const VIDEO_MAX_SEC = { instagram: 15 * 60, tiktok: 10 * 60 };
 
     let editPostId = null;
     let editPostChannel = null;
-    // [{ url }] for saved images, [{ dataUrl }] for ones picked but not yet uploaded.
-    let editImages = [];
-    let editImagesChanged = false;
+    // Images: { kind: 'image', url } saved, { kind: 'image', dataUrl } picked.
+    // Video: { kind: 'video', url, stillUrl, ... } saved, or picked:
+    // { kind: 'video', file, objectUrl, stillDataUrl, durationSec, width, height }.
+    let editMedia = [];
+    let editMediaChanged = false;
+
+    function editHasVideo() { return editMedia.some(m => m.kind === 'video'); }
+    function editImageCount() { return editMedia.filter(m => m.kind === 'image').length; }
+
+    function releaseVideoPreviews() {
+        for (const entry of editMedia) if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
+    }
 
     function openEditPostModal(postId) {
         const post = posts.find(p => p.ID === postId);
         if (!post) return;
+        releaseVideoPreviews();
         editPostId = postId;
         editPostChannel = post.Channel;
-        editImages = postImages(post.PostContent).map(url => ({ url }));
-        editImagesChanged = false;
+        editMedia = postMedia(post.PostContent);
+        editMediaChanged = false;
 
         document.getElementById('edit-post-caption').value = post.PostContent?.caption || '';
         document.getElementById('edit-post-image-upload').value = '';
+        document.getElementById('edit-post-video-upload').value = '';
         document.getElementById('edit-post-error').classList.add('d-none');
+        setVideoProgress(null);
         renderEditImages();
 
         bootstrap.Modal.getOrCreateInstance(document.getElementById('edit-post-modal')).show();
     }
 
+    function formatDuration(sec) {
+        if (!Number.isFinite(sec)) return '';
+        const total = Math.round(sec);
+        return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+    }
+
     function renderEditImages() {
         const container = document.getElementById('edit-post-images');
-        container.innerHTML = editImages.map((image, index) => `
+        container.innerHTML = editMedia.map((entry, index) => {
+            const label = entry.kind === 'video' ? 'the video' : `item ${index + 1}`;
+            const preview = entry.kind === 'video'
+                ? `<video src="${escapeAttr(entry.objectUrl || entry.url)}"${entry.stillUrl || entry.stillDataUrl ? ` poster="${escapeAttr(entry.stillUrl || entry.stillDataUrl)}"` : ''} muted playsinline preload="metadata"></video>
+                   <span class="edit-image-video">Video${entry.durationSec ? ` ${formatDuration(entry.durationSec)}` : ''}</span>`
+                : `<img src="${escapeAttr(entry.url || entry.dataUrl)}" alt="Image ${index + 1}">`;
+            return `
             <div class="edit-image">
-                <img src="${escapeAttr(image.url || image.dataUrl)}" alt="Image ${index + 1}">
-                ${index === 0 && editImages.length > 1 ? '<span class="edit-image-first">First</span>' : ''}
+                ${preview}
+                ${index === 0 && editMedia.length > 1 ? '<span class="edit-image-first">First</span>' : ''}
                 <div class="edit-image-actions">
-                    <button type="button" class="btn btn-outline-secondary" data-image-action="left" data-index="${index}" aria-label="Move image ${index + 1} earlier"${index === 0 ? ' disabled' : ''}>&lsaquo;</button>
-                    <button type="button" class="btn btn-outline-danger" data-image-action="remove" data-index="${index}" aria-label="Remove image ${index + 1}">Remove</button>
-                    <button type="button" class="btn btn-outline-secondary" data-image-action="right" data-index="${index}" aria-label="Move image ${index + 1} later"${index === editImages.length - 1 ? ' disabled' : ''}>&rsaquo;</button>
+                    <button type="button" class="btn btn-outline-secondary" data-image-action="left" data-index="${index}" aria-label="Move ${label} earlier"${index === 0 ? ' disabled' : ''}>&lsaquo;</button>
+                    <button type="button" class="btn btn-outline-danger" data-image-action="remove" data-index="${index}" aria-label="Remove ${label}">Remove</button>
+                    <button type="button" class="btn btn-outline-secondary" data-image-action="right" data-index="${index}" aria-label="Move ${label} later"${index === editMedia.length - 1 ? ' disabled' : ''}>&rsaquo;</button>
                 </div>
-            </div>`).join('');
-        document.getElementById('edit-post-image-empty').style.display = editImages.length ? 'none' : 'block';
-        document.getElementById('edit-post-image-count').textContent = editImages.length
-            ? `${editImages.length} of ${MAX_POST_IMAGES}` : '';
-        document.getElementById('edit-post-image-note').textContent = editImages.length > 1
-            ? (MULTI_IMAGE_NOTES[editPostChannel] || '') : '';
-        const full = editImages.length >= MAX_POST_IMAGES;
+            </div>`;
+        }).join('');
+        document.getElementById('edit-post-image-empty').style.display = editMedia.length ? 'none' : 'block';
+        document.getElementById('edit-post-image-count').textContent = editMedia.length
+            ? `${editMedia.length} of ${MAX_POST_IMAGES}` : '';
+
+        const hasVideo = editHasVideo();
+        let note = '';
+        if (hasVideo) {
+            note = editPostChannel === 'instagram' && editMedia.length > 1 ? VIDEO_NOTES.instagramMixed : (VIDEO_NOTES[editPostChannel] || '');
+        } else if (editMedia.length > 1) {
+            note = MULTI_IMAGE_NOTES[editPostChannel] || '';
+        }
+        if (ONE_KIND_CHANNELS.has(editPostChannel)) {
+            note = `${note} ${CHANNEL_NAMES[editPostChannel]} posts have images or one video, not both.`.trim();
+        }
+        document.getElementById('edit-post-image-note').textContent = note;
+
+        const full = editMedia.length >= MAX_POST_IMAGES;
         document.querySelector('label[for="edit-post-image-upload"]').classList.toggle('disabled', full);
         document.getElementById('edit-post-image-upload').disabled = full;
+        const videoFull = full && !hasVideo;
+        document.querySelector('label[for="edit-post-video-upload"]').classList.toggle('disabled', videoFull);
+        document.getElementById('edit-post-video-upload').disabled = videoFull;
+        document.querySelector('label[for="edit-post-video-upload"]').textContent = hasVideo ? 'Replace Video…' : 'Add Video…';
     }
 
     function handleEditImageAction(event) {
@@ -483,13 +559,14 @@
         const index = Number(button.dataset.index);
         const action = button.dataset.imageAction;
         if (action === 'remove') {
-            editImages.splice(index, 1);
+            const [removed] = editMedia.splice(index, 1);
+            if (removed?.objectUrl) URL.revokeObjectURL(removed.objectUrl);
         } else {
             const target = action === 'left' ? index - 1 : index + 1;
-            if (target < 0 || target >= editImages.length) return;
-            [editImages[index], editImages[target]] = [editImages[target], editImages[index]];
+            if (target < 0 || target >= editMedia.length) return;
+            [editMedia[index], editMedia[target]] = [editMedia[target], editMedia[index]];
         }
-        editImagesChanged = true;
+        editMediaChanged = true;
         renderEditImages();
     }
 
@@ -514,9 +591,22 @@
         input.value = '';
         if (!files.length) return;
         document.getElementById('edit-post-error').classList.add('d-none');
-        const room = MAX_POST_IMAGES - editImages.length;
+        // Facebook / TikTok: images replace the video (one or the other).
+        if (ONE_KIND_CHANNELS.has(editPostChannel) && editHasVideo()) {
+            const ok = await UIDialogs.showConfirm({
+                title: 'Use images instead of the video?',
+                message: `${CHANNEL_NAMES[editPostChannel]} posts have images or one video, not both. Adding images removes the video.`,
+                confirmText: 'Use Images'
+            });
+            if (!ok) return;
+            releaseVideoPreviews();
+            editMedia = editMedia.filter(m => m.kind !== 'video');
+            editMediaChanged = true;
+        }
+        const room = MAX_POST_IMAGES - editMedia.length;
         if (room <= 0) {
-            showEditError(`A post can have up to ${MAX_POST_IMAGES} images.`);
+            renderEditImages();
+            showEditError(`A post can have up to ${MAX_POST_IMAGES} images and videos together.`);
             return;
         }
         const problems = [];
@@ -529,30 +619,179 @@
             else accepted.push(file);
         }
         if (accepted.length > room) {
-            problems.push(`Only ${room} more image${room === 1 ? '' : 's'} fit (${MAX_POST_IMAGES} at most); the rest were left out.`);
+            problems.push(`Only ${room} more fit (${MAX_POST_IMAGES} images and videos at most); the rest were left out.`);
             accepted.length = room;
         }
         for (const file of accepted) {
-            editImages.push({ dataUrl: await readAsDataUrl(file) });
+            editMedia.push({ kind: 'image', dataUrl: await readAsDataUrl(file) });
         }
-        if (accepted.length) editImagesChanged = true;
+        if (accepted.length) editMediaChanged = true;
         renderEditImages();
         if (problems.length) showEditError(problems.join(' '));
     }
 
-    async function uploadPendingImages() {
-        for (const image of editImages) {
-            if (image.url) continue;
-            const response = await fetch(`${API_URL}/api/marketing/posts/${editPostId}/images`, {
-                method: 'POST',
-                headers: authHeaders(),
-                body: JSON.stringify({ imageDataUrl: image.dataUrl })
+    // Reads the video's length and size in the browser and grabs a frame
+    // (about a second in) as its picture for email. A browser that can't
+    // play the file (some iPhone HEVC .mov files) still lets it through,
+    // unchecked, with no picture.
+    function inspectVideo(file) {
+        return new Promise((resolve) => {
+            const objectUrl = URL.createObjectURL(file);
+            const video = document.createElement('video');
+            video.muted = true;
+            video.playsInline = true;
+            video.preload = 'auto';
+            let settled = false;
+            const finish = (info) => {
+                if (settled) return;
+                settled = true;
+                video.removeAttribute('src');
+                video.load();
+                resolve({ objectUrl, ...info });
+            };
+            const timer = setTimeout(() => finish({ readable: false }), 15000);
+            video.addEventListener('error', () => { clearTimeout(timer); finish({ readable: false }); });
+            video.addEventListener('loadedmetadata', () => {
+                const info = { readable: true, durationSec: video.duration, width: video.videoWidth, height: video.videoHeight };
+                if (!video.videoWidth) { clearTimeout(timer); finish(info); return; }
+                video.addEventListener('seeked', () => {
+                    clearTimeout(timer);
+                    try {
+                        const scale = Math.min(1, 1080 / Math.max(video.videoWidth, video.videoHeight));
+                        const canvas = document.createElement('canvas');
+                        canvas.width = Math.round(video.videoWidth * scale);
+                        canvas.height = Math.round(video.videoHeight * scale);
+                        canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+                        info.stillDataUrl = canvas.toDataURL('image/jpeg', 0.85);
+                    } catch (error) {
+                        console.warn('Could not grab a picture from the video:', error);
+                    }
+                    finish(info);
+                }, { once: true });
+                video.currentTime = Math.min(1, (video.duration || 2) / 2);
             });
-            const data = await response.json();
-            if (!data.success) throw new Error(data.message || "Couldn't upload an image.");
-            image.url = data.imageUrl;
-            delete image.dataUrl;
+            video.src = objectUrl;
+        });
+    }
+
+    async function handleEditPostVideoUpload(event) {
+        const input = event.target;
+        const file = input.files[0];
+        input.value = '';
+        if (!file) return;
+        document.getElementById('edit-post-error').classList.add('d-none');
+        if (!VIDEO_TYPES.includes(file.type)) return showEditError(`${file.name} isn't an MP4 or MOV video.`);
+        if (file.size > VIDEO_MAX_BYTES) return showEditError(`${file.name} is over 300 MB, Instagram's limit. Export a smaller copy.`);
+
+        const info = await inspectVideo(file);
+        const limit = VIDEO_MAX_SEC[editPostChannel];
+        let problem = null;
+        if (info.readable && info.durationSec < VIDEO_MIN_SEC) problem = 'Videos need to be at least 3 seconds long.';
+        else if (info.readable && limit && info.durationSec > limit) problem = `${CHANNEL_NAMES[editPostChannel]} takes videos up to ${limit / 60} minutes; this one is ${formatDuration(info.durationSec)}.`;
+        if (problem) {
+            URL.revokeObjectURL(info.objectUrl);
+            return showEditError(problem);
         }
+
+        const imageCount = editImageCount();
+        if (ONE_KIND_CHANNELS.has(editPostChannel) && imageCount) {
+            const ok = await UIDialogs.showConfirm({
+                title: 'Use a video instead of the images?',
+                message: `${CHANNEL_NAMES[editPostChannel]} posts have images or one video, not both. Adding the video removes the ${imageCount === 1 ? 'image' : `${imageCount} images`}.`,
+                confirmText: 'Use Video'
+            });
+            if (!ok) { URL.revokeObjectURL(info.objectUrl); return; }
+            editMedia = editMedia.filter(m => m.kind !== 'image');
+        }
+
+        const entry = {
+            kind: 'video', file, objectUrl: info.objectUrl, stillDataUrl: info.stillDataUrl || null,
+            durationSec: info.readable ? info.durationSec : undefined,
+            width: info.readable ? info.width : undefined,
+            height: info.readable ? info.height : undefined
+        };
+        const existing = editMedia.findIndex(m => m.kind === 'video');
+        if (existing > -1) {
+            if (editMedia[existing].objectUrl) URL.revokeObjectURL(editMedia[existing].objectUrl);
+            editMedia[existing] = entry;
+        } else if (editMedia.length >= MAX_POST_IMAGES) {
+            URL.revokeObjectURL(info.objectUrl);
+            return showEditError(`A post can have up to ${MAX_POST_IMAGES} images and videos together.`);
+        } else {
+            editMedia.unshift(entry);
+        }
+        editMediaChanged = true;
+        renderEditImages();
+        if (!info.readable) showEditError('This browser can’t play that video, so its length wasn’t checked and the email won’t have a picture from it. It can still be posted.');
+        else if (editPostChannel === 'instagram' && entry.width > entry.height) {
+            document.getElementById('edit-post-image-note').textContent += ' This video is wide; Reels show best tall (9:16).';
+        }
+    }
+
+    async function uploadImageData(dataUrl) {
+        const response = await fetch(`${API_URL}/api/marketing/posts/${editPostId}/images`, {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify({ imageDataUrl: dataUrl })
+        });
+        const data = await response.json();
+        if (!data.success) throw new Error(data.message || "Couldn't upload an image.");
+        return data.imageUrl;
+    }
+
+    async function uploadPendingImages() {
+        for (const entry of editMedia) {
+            if (entry.kind !== 'image' || entry.url) continue;
+            entry.url = await uploadImageData(entry.dataUrl);
+            delete entry.dataUrl;
+        }
+    }
+
+    function setVideoProgress(percent) {
+        const wrap = document.getElementById('edit-post-video-progress');
+        if (percent === null) { wrap.classList.add('d-none'); return; }
+        wrap.classList.remove('d-none');
+        const bar = wrap.querySelector('.progress-bar');
+        bar.style.width = `${percent}%`;
+        bar.textContent = `Uploading video ${percent}%`;
+        wrap.setAttribute('aria-valuenow', String(percent));
+    }
+
+    // The video goes straight to the venue's storage (too big for the API);
+    // the server signs an upload that's only good for this post, this type
+    // and up to 300 MB.
+    async function uploadPendingVideo() {
+        const entry = editMedia.find(m => m.kind === 'video');
+        if (!entry || entry.url) return;
+        if (entry.stillDataUrl && !entry.stillUrl) {
+            entry.stillUrl = await uploadImageData(entry.stillDataUrl);
+        }
+        const response = await fetch(`${API_URL}/api/marketing/posts/${editPostId}/video-upload`, {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify({ contentType: entry.file.type, size: entry.file.size })
+        });
+        const data = await response.json();
+        if (!data.success) throw new Error(data.message || "Couldn't start the video upload.");
+
+        const form = new FormData();
+        for (const [key, value] of Object.entries(data.upload.fields)) form.append(key, value);
+        form.append('file', entry.file); // S3 needs the file last
+        setVideoProgress(0);
+        await new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', data.upload.url);
+            xhr.upload.addEventListener('progress', (e) => {
+                if (e.lengthComputable) setVideoProgress(Math.min(99, Math.round((e.loaded / e.total) * 100)));
+            });
+            xhr.addEventListener('load', () => (xhr.status >= 200 && xhr.status < 300
+                ? resolve()
+                : reject(new Error(`The video upload was refused (${xhr.status}). Try again.`))));
+            xhr.addEventListener('error', () => reject(new Error('The video upload stopped. Check the connection and try again.')));
+            xhr.send(form);
+        });
+        setVideoProgress(100);
+        entry.url = data.videoUrl;
     }
 
     async function saveEditPost() {
@@ -563,10 +802,23 @@
 
         try {
             const body = { caption: document.getElementById('edit-post-caption').value };
-            if (editImagesChanged) {
+            if (editMediaChanged) {
                 saveBtn.textContent = 'Uploading...';
                 await uploadPendingImages();
-                body.imageUrls = editImages.map(image => image.url);
+                await uploadPendingVideo();
+                body.imageUrls = editMedia.filter(m => m.kind === 'image').map(m => m.url);
+                const videoIndex = editMedia.findIndex(m => m.kind === 'video');
+                if (videoIndex > -1) {
+                    const video = editMedia[videoIndex];
+                    body.videoUrl = video.url;
+                    body.videoStillUrl = video.stillUrl || null;
+                    body.videoPosition = editMedia.slice(0, videoIndex).filter(m => m.kind === 'image').length;
+                    if (video.durationSec) body.videoDurationSec = video.durationSec;
+                    if (video.width) body.videoWidth = video.width;
+                    if (video.height) body.videoHeight = video.height;
+                } else {
+                    body.videoUrl = null;
+                }
             }
             saveBtn.textContent = 'Saving...';
             const response = await fetch(`${API_URL}/api/marketing/posts/${editPostId}`, {
@@ -580,6 +832,7 @@
                 errorEl.classList.remove('d-none');
                 return;
             }
+            releaseVideoPreviews();
             bootstrap.Modal.getInstance(document.getElementById('edit-post-modal')).hide();
             await load();
         } catch (error) {
@@ -587,6 +840,7 @@
             errorEl.textContent = error.message || 'Could not save changes.';
             errorEl.classList.remove('d-none');
         } finally {
+            setVideoProgress(null);
             saveBtn.disabled = false;
             saveBtn.textContent = 'Save';
         }
@@ -664,6 +918,7 @@
 
         document.getElementById('edit-post-save-btn').addEventListener('click', saveEditPost);
         document.getElementById('edit-post-image-upload').addEventListener('change', handleEditPostImageUpload);
+        document.getElementById('edit-post-video-upload').addEventListener('change', handleEditPostVideoUpload);
         document.getElementById('edit-post-images').addEventListener('click', handleEditImageAction);
     });
 })();

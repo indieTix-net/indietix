@@ -1459,6 +1459,45 @@ function postImageUrls(content) {
 }
 // ---- END POST IMAGES ----
 
+// ---- POST VIDEO ----
+// One video per post, added in Marketing Posts -> Edit (2026-12-11):
+// PostContent.videoUrl (uploaded straight to the venue bucket's public
+// movie-posters/), videoStillUrl (a frame the browser grabbed, for email),
+// videoPosition (where it sits among the images; Instagram carousel and
+// email order). Facebook and TikTok posts hold images OR the video (the
+// Edit box and the server enforce it); if both are ever present, the video
+// wins there. Instagram: the video alone is a Reel, with images a carousel.
+function postVideo(content) {
+  if (typeof content?.videoUrl !== 'string' || !content.videoUrl) return null;
+  return {
+    url: content.videoUrl,
+    stillUrl: typeof content.videoStillUrl === 'string' && content.videoStillUrl ? content.videoStillUrl : null
+  };
+}
+
+// The post's images and video in order: [{ type: 'image'|'video', url, stillUrl? }].
+function postMedia(content) {
+  const media = postImageUrls(content).map(url => ({ type: 'image', url }));
+  const video = postVideo(content);
+  if (video) {
+    const wanted = Number.isInteger(content.videoPosition) ? content.videoPosition : 0;
+    media.splice(Math.min(Math.max(wanted, 0), media.length), 0, { type: 'video', ...video });
+  }
+  return media.slice(0, MAX_POST_IMAGES);
+}
+
+// Instagram and TikTok take a while to process a video, longer than one
+// poller run, so those sends are two-phase: the first run starts it and
+// saves where it got to on the post (PostContent.instagramPending /
+// tiktokPending; the post stays 'approved'), later runs check and publish.
+// Past this long it's reported as failed instead of waiting forever.
+const VIDEO_PROCESSING_MAX_MS = 60 * 60 * 1000;
+function videoWaitedTooLong(pending, now = Date.now()) {
+  const started = Date.parse(pending?.startedAt || '');
+  return Number.isFinite(started) && now - started > VIDEO_PROCESSING_MAX_MS;
+}
+// ---- END POST VIDEO ----
+
 // ---- META PAGE TOKEN ----
 // Page posts need the Page's own token. META_PAGE_ACCESS_TOKEN may be that,
 // or a user / Business system-user token with access to the Page (what
@@ -1488,6 +1527,19 @@ async function sendFacebookPost(post) {
   const imageUrl = images[0];
   const pageId = currentClientConfig.META_PAGE_ID;
   const token = await resolveMetaPageToken();
+
+  // A video: Facebook fetches it from the bucket and processes it on its
+  // side; the post exists as soon as this returns.
+  const video = postVideo(post.PostContent);
+  if (video) {
+    const videoResponse = await fetch(`https://graph.facebook.com/${META_GRAPH_API_VERSION}/${pageId}/videos`, {
+      method: 'POST',
+      body: new URLSearchParams({ access_token: token, file_url: video.url, description: caption })
+    });
+    const videoData = await videoResponse.json();
+    if (!videoResponse.ok || !videoData.id) throw new Error(`Facebook video post failed: ${JSON.stringify(videoData.error || videoData)}`);
+    return { platformPostId: videoData.id, facebookResponse: videoData };
+  }
 
   // Several images: each is uploaded to the Page unpublished, then one
   // feed post attaches them all (Meta's documented multi-photo post).
@@ -1607,11 +1659,101 @@ async function createInstagramContainer(igUserId, fields, token) {
 // which suits posters; wider images are placed whole on it, never cropped.
 const INSTAGRAM_CAROUSEL_RATIO = INSTAGRAM_MIN_RATIO;
 
+async function instagramContainerStatus(containerId, token) {
+  const response = await fetch(
+    `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${containerId}?fields=status_code,status&access_token=${encodeURIComponent(token)}`
+  );
+  const data = await response.json();
+  if (!response.ok) throw new Error(`Instagram status check failed: ${JSON.stringify(data.error || data)}`);
+  return data;
+}
+
+async function publishInstagramContainer(igUserId, creationId, token) {
+  const publishResponse = await fetch(`https://graph.facebook.com/${META_GRAPH_API_VERSION}/${igUserId}/media_publish`, {
+    method: 'POST',
+    body: new URLSearchParams({ creation_id: creationId, access_token: token })
+  });
+  const publishData = await publishResponse.json();
+  if (!publishResponse.ok) throw new Error(`Instagram publish failed: ${JSON.stringify(publishData.error || publishData)}`);
+  return publishData;
+}
+
+// ---- INSTAGRAM VIDEO ----
+// Starts a post with a video: alone it's a Reel; with images, a carousel
+// whose video child Instagram has to finish before the carousel can be
+// made. Then checks once; usually the next runs finish it.
+async function startInstagramVideoPost(post, clientId, media, igUserId, token) {
+  const caption = post.PostContent?.caption || '';
+  const pending = { startedAt: new Date().toISOString(), containerId: null, childIds: [] };
+  if (media.length === 1) {
+    pending.containerId = await createInstagramContainer(igUserId, { media_type: 'REELS', video_url: media[0].url, caption, share_to_feed: 'true' }, token);
+  } else {
+    pending.instagramImageUrls = [];
+    for (let index = 0; index < media.length; index++) {
+      const entry = media[index];
+      if (entry.type === 'video') {
+        pending.childIds.push(await createInstagramContainer(igUserId, { media_type: 'VIDEO', video_url: entry.url, is_carousel_item: 'true' }, token));
+      } else {
+        const fittedUrl = await instagramImageUrl(entry.url, clientId, post.ID, { forcedRatio: INSTAGRAM_CAROUSEL_RATIO, index });
+        pending.instagramImageUrls.push(fittedUrl);
+        const childId = await createInstagramContainer(igUserId, { image_url: fittedUrl, is_carousel_item: 'true' }, token);
+        await waitForInstagramContainer(childId, token);
+        pending.childIds.push(childId);
+      }
+    }
+  }
+  return continueInstagramVideoPost(post, pending, igUserId, token);
+}
+
+// One check of a started video post: { pending: true, content } to try
+// again next run, the sent result, or a throw (Instagram refused it, or it
+// took over an hour).
+async function continueInstagramVideoPost(post, pending, igUserId, token) {
+  const stillWaiting = () => {
+    if (videoWaitedTooLong(pending)) throw new Error('Instagram was still processing the video after an hour. Check the video (MP4/MOV, H.264, 3 seconds to 15 minutes, under 300 MB) and try again.');
+    return { pending: true, content: { instagramPending: pending } };
+  };
+  const refused = (what, status) => new Error(`Instagram couldn't use the ${what} (${status.status_code}${status.status ? `: ${status.status}` : ''}). Check the video: MP4 or MOV, H.264, 3 seconds to 15 minutes, under 300 MB.`);
+
+  if (!pending.containerId) {
+    let allDone = true;
+    for (const childId of pending.childIds) {
+      const status = await instagramContainerStatus(childId, token);
+      if (status.status_code === 'ERROR' || status.status_code === 'EXPIRED') throw refused('carousel video', status);
+      if (status.status_code !== 'FINISHED') allDone = false;
+    }
+    if (!allDone) return stillWaiting();
+    pending = {
+      ...pending,
+      containerId: await createInstagramContainer(igUserId, { media_type: 'CAROUSEL', children: pending.childIds.join(','), caption: post.PostContent?.caption || '' }, token)
+    };
+  }
+
+  const status = await instagramContainerStatus(pending.containerId, token);
+  if (status.status_code === 'ERROR' || status.status_code === 'EXPIRED') throw refused('video', status);
+  if (status.status_code !== 'FINISHED') return stillWaiting();
+
+  const publishData = await publishInstagramContainer(igUserId, pending.containerId, token);
+  return {
+    platformPostId: publishData.id,
+    instagramResponse: publishData,
+    ...(pending.instagramImageUrls?.length ? { instagramImageUrl: pending.instagramImageUrls[0], instagramImageUrls: pending.instagramImageUrls } : {})
+  };
+}
+// ---- END INSTAGRAM VIDEO ----
+
 async function sendInstagramPost(post, clientId) {
   const caption = post.PostContent?.caption || '';
   const igUserId = currentClientConfig.META_IG_BUSINESS_ID;
   const token = currentClientConfig.META_PAGE_ACCESS_TOKEN;
   const images = postImageUrls(post.PostContent);
+
+  if (post.PostContent?.instagramPending) {
+    return continueInstagramVideoPost(post, post.PostContent.instagramPending, igUserId, token);
+  }
+  if (postVideo(post.PostContent)) {
+    return startInstagramVideoPost(post, clientId, postMedia(post.PostContent), igUserId, token);
+  }
 
   if (!images.length) {
     throw new Error('Instagram requires an image and this post has none (no digest background configured, or the source item has no Square image)');
@@ -1638,12 +1780,7 @@ async function sendInstagramPost(post, clientId) {
   }
   await waitForInstagramContainer(creationId, token);
 
-  const publishResponse = await fetch(`https://graph.facebook.com/${META_GRAPH_API_VERSION}/${igUserId}/media_publish`, {
-    method: 'POST',
-    body: new URLSearchParams({ creation_id: creationId, access_token: token })
-  });
-  const publishData = await publishResponse.json();
-  if (!publishResponse.ok) throw new Error(`Instagram publish failed: ${JSON.stringify(publishData.error || publishData)}`);
+  const publishData = await publishInstagramContainer(igUserId, creationId, token);
 
   return { platformPostId: publishData.id, instagramResponse: publishData, instagramImageUrl: imageUrl, ...(instagramImageUrls ? { instagramImageUrls } : {}) };
 }
@@ -1705,7 +1842,12 @@ async function sendTikTokPost(pgClient, post, clientId) {
   const images = postImageUrls(post.PostContent);
   const token = currentClientConfig.TIKTOK_ACCESS_TOKEN;
 
-  if (!images.length) {
+  if (post.PostContent?.tiktokPending) {
+    return checkTikTokVideoPost(post.PostContent.tiktokPending, token);
+  }
+  const video = postVideo(post.PostContent);
+
+  if (!video && !images.length) {
     throw new Error('TikTok requires an image and this post has none (no digest background configured, or the source item has no Square image)');
   }
 
@@ -1723,6 +1865,33 @@ async function sendTikTokPost(pgClient, post, clientId) {
   const privacyLevel = currentClientConfig.TIKTOK_PRIVACY_LEVEL && privacyOptions.includes(currentClientConfig.TIKTOK_PRIVACY_LEVEL)
     ? currentClientConfig.TIKTOK_PRIVACY_LEVEL
     : (privacyOptions[0] || 'SELF_ONLY');
+
+  // ---- TIKTOK VIDEO ----
+  // TikTok pulls the video from the bucket (the bucket's address must be a
+  // verified URL prefix in the TikTok developer app, same as photo posts),
+  // then processes it; later runs check its status (checkTikTokVideoPost).
+  if (video) {
+    const videoResponse = await fetch('https://open.tiktokapis.com/v2/post/publish/video/init/', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify({
+        post_info: {
+          title: caption.slice(0, 2200),
+          privacy_level: privacyLevel,
+          disable_comment: false,
+          disable_duet: false,
+          disable_stitch: false
+        },
+        source_info: { source: 'PULL_FROM_URL', video_url: video.url }
+      })
+    });
+    const videoData = await videoResponse.json();
+    if (!videoResponse.ok || videoData.error?.code !== 'ok' || !videoData.data?.publish_id) {
+      throw new Error(`TikTok video post failed: ${JSON.stringify(videoData.error || videoData)}`);
+    }
+    return checkTikTokVideoPost({ startedAt: new Date().toISOString(), publishId: videoData.data.publish_id }, token);
+  }
+  // ---- END TIKTOK VIDEO ----
 
   const response = await fetch('https://open.tiktokapis.com/v2/post/publish/content/init/', {
     method: 'POST',
@@ -1750,6 +1919,24 @@ async function sendTikTokPost(pgClient, post, clientId) {
   return { platformPostId: data.data?.publish_id, tiktokResponse: data };
 }
 
+async function checkTikTokVideoPost(pending, token) {
+  const response = await fetch('https://open.tiktokapis.com/v2/post/publish/status/fetch/', {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json; charset=UTF-8' },
+    body: JSON.stringify({ publish_id: pending.publishId })
+  });
+  const data = await response.json();
+  if (!response.ok || (data.error?.code && data.error.code !== 'ok')) throw new Error(`TikTok status check failed: ${JSON.stringify(data.error || data)}`);
+  const status = data.data?.status;
+  if (status === 'PUBLISH_COMPLETE') {
+    const publicId = Array.isArray(data.data.publicaly_available_post_id) ? data.data.publicaly_available_post_id[0] : null;
+    return { platformPostId: publicId ? String(publicId) : pending.publishId, tiktokResponse: data };
+  }
+  if (status === 'FAILED') throw new Error(`TikTok couldn't post the video (${data.data.fail_reason || 'no reason given'}). Check the video: MP4 or MOV, H.264, 3 seconds to 10 minutes.`);
+  if (videoWaitedTooLong(pending)) throw new Error('TikTok was still processing the video after an hour.');
+  return { pending: true, content: { tiktokPending: pending } };
+}
+
 // Raw MIME send via SES v2 -- mirrors sendEmailWithMultipleAttachments in
 // QRScanner/app.mjs (the proven, already-live function behind the manual
 // Send Now button), minus the attachments param this Lambda never needs.
@@ -1775,6 +1962,24 @@ async function sendEmail(sender, recipient, subject, text, html) {
 // were built together; keep them in sync if one changes). `item` is the
 // Square object already fetched by sendDuePosts' pre-send check (null for
 // a digest post, which isn't about one item).
+// ---- EMAIL MEDIA ----
+// Email can't play video: a video shows as its still image (or just a
+// button when there's none) linking to the video file. Same markup as
+// QRScanner's send-now (marketingEmailMediaHtml); keep them in step.
+function emailMediaHtml(media) {
+  const attr = (str) => String(str || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  return media.map(entry => {
+    if (entry.type !== 'video') {
+      return `<img src="${attr(entry.url)}" alt="" style="display:block;max-width:100%;border-radius:8px;margin-bottom:16px;">`;
+    }
+    const still = entry.stillUrl
+      ? `<a href="${attr(entry.url)}"><img src="${attr(entry.stillUrl)}" alt="Watch the video" style="display:block;max-width:100%;border-radius:8px;margin-bottom:8px;"></a>`
+      : '';
+    return `${still}<p style="margin:0 0 16px;"><a href="${attr(entry.url)}" style="display:inline-block;padding:8px 16px;border-radius:6px;background:#222;color:#fff;text-decoration:none;">&#9654; Watch the video</a></p>`;
+  }).join('');
+}
+// ---- END EMAIL MEDIA ----
+
 async function sendEmailPost(pgClient, post, item, clientId) {
   const contactsResult = await pgClient.query(
     `SELECT "Email", "UnsubscribeToken" FROM "MarketingEmailContact" WHERE "Status" = 'active'`
@@ -1791,11 +1996,13 @@ async function sendEmailPost(pgClient, post, item, clientId) {
   const sender = currentClientConfig.SENDER_EMAIL;
   const baseUrl = currentClientConfig.STATIC_WEBSITE_URL;
 
-  const storedImages = postImageUrls(post.PostContent);
-  const fallbackImage = storedImages.length ? null : (item ? await resolveItemImageUrl(item) : null);
-  const images = storedImages.length ? storedImages : (fallbackImage ? [fallbackImage] : []);
+  const storedMedia = postMedia(post.PostContent);
+  const fallbackImage = storedMedia.length ? null : (item ? await resolveItemImageUrl(item) : null);
+  const media = storedMedia.length ? storedMedia : (fallbackImage ? [{ type: 'image', url: fallbackImage }] : []);
+  const images = media.filter(entry => entry.type === 'image').map(entry => entry.url);
   const imageUrl = images[0] || null;
   const escapeForHtml = (str) => (str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const video = media.find(entry => entry.type === 'video');
 
   let successCount = 0;
   const failures = [];
@@ -1804,9 +2011,9 @@ async function sendEmailPost(pgClient, post, item, clientId) {
       const unsubscribeUrl = baseUrl
         ? `${baseUrl}/email-unsubscribe.html?token=${contact.UnsubscribeToken}&client=${clientId}`
         : null;
-      const body = `${caption}${unsubscribeUrl ? `\n\n---\nDon't want these emails? Unsubscribe: ${unsubscribeUrl}` : ''}`;
+      const body = `${caption}${video ? `\n\nWatch the video: ${video.url}` : ''}${unsubscribeUrl ? `\n\n---\nDon't want these emails? Unsubscribe: ${unsubscribeUrl}` : ''}`;
       const html = `
-        ${images.map(url => `<img src="${url}" alt="" style="display:block;max-width:100%;border-radius:8px;margin-bottom:16px;">`).join('')}
+        ${emailMediaHtml(media)}
         <p style="font-size:16px;line-height:1.5;white-space:pre-wrap;">${escapeForHtml(caption)}</p>
         ${unsubscribeUrl ? `<hr style="margin:24px 0;border:none;border-top:1px solid #ddd;"><p style="font-size:12px;color:#888;"><a href="${unsubscribeUrl}">Unsubscribe</a> from these emails.</p>` : ''}
       `;
@@ -1842,7 +2049,20 @@ async function sendDuePost(pgClient, post, item, clientId) {
       result = { dryRun: true, note: 'Platform sender not yet configured -- see Marquee Engine build plan Phase 6.' };
     }
 
+    // A video still processing on Instagram/TikTok: save how far it got
+    // and leave the post approved, so the next run checks again.
+    if (result.pending) {
+      await pgClient.query(
+        `UPDATE "MarketingPost" SET "PostContent" = $2, "UpdatedDate" = CURRENT_TIMESTAMP WHERE "ID" = $1`,
+        [post.ID, JSON.stringify({ ...(post.PostContent || {}), ...result.content })]
+      );
+      console.log(`MarketingPost ${post.ID} (${post.Channel}) video still processing; checking again next run`);
+      return;
+    }
+
     const newContent = { ...(post.PostContent || {}), ...result };
+    delete newContent.instagramPending;
+    delete newContent.tiktokPending;
     await pgClient.query(
       `UPDATE "MarketingPost"
        SET "Status" = 'sent', "PlatformPostID" = $2, "PostContent" = $3, "UpdatedDate" = CURRENT_TIMESTAMP
@@ -1853,7 +2073,8 @@ async function sendDuePost(pgClient, post, item, clientId) {
   } catch (error) {
     console.error(`Error sending MarketingPost ${post.ID} (${post.Channel}):`, error);
     await pgClient.query(
-      `UPDATE "MarketingPost" SET "Status" = 'failed', "FailureReason" = $2, "UpdatedDate" = CURRENT_TIMESTAMP WHERE "ID" = $1`,
+      `UPDATE "MarketingPost" SET "Status" = 'failed', "FailureReason" = $2,
+         "PostContent" = "PostContent" - 'instagramPending' - 'tiktokPending', "UpdatedDate" = CURRENT_TIMESTAMP WHERE "ID" = $1`,
       [post.ID, error.message.slice(0, 500)]
     );
   }
@@ -1957,6 +2178,10 @@ export {
   buildTemplateCaption,
   postImageUrls,
   MAX_POST_IMAGES,
+  postVideo,
+  postMedia,
+  videoWaitedTooLong,
+  emailMediaHtml,
   storyFirstDescription,
   generateAiCaption,
   computePlannedPostSlots,

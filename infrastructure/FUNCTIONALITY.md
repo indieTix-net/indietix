@@ -59,6 +59,7 @@ Tickets are sold through Square — IndieTix doesn't run its own checkout. When 
 - A weekly digest option, instead of per-item posts: one roundup of everything playing that week.
 - Drafts are generated automatically on schedule; a human reviews and approves each post before anything goes out — approval is the one checkpoint across every channel. Once approved, posts send automatically at their scheduled time (email can also be sent immediately as a manual override).
 - Up to 10 images per post, added and ordered in the post's Edit box: one Facebook post with all of them, an Instagram carousel, a TikTok photo post, or all of them in the email.
+- One video per post (MP4 or MOV, up to 300 MB; trailers or any clip), added in the same Edit box: a Facebook video, an Instagram Reel (or part of a carousel with the images), a TikTok video, or in email a picture from the video that links to it. Facebook and TikTok posts have images or a video, not both.
 - Captions can be hand-written, template-generated, or AI-generated, your choice per schedule. Template captions for a movie lead with the plot, then rating, genre, runtime, director and cast, then the ticket link.
 - **Email List** — manage the list of subscribers who receive marketing emails, separately from ticket buyers' transactional emails.
 
