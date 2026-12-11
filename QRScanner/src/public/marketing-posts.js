@@ -240,8 +240,9 @@
         const checkbox = post.Status === 'draft'
             ? `<input type="checkbox" class="form-check-input post-select" data-id="${post.ID}" aria-label="Select this post"${selected.has(post.ID) ? ' checked' : ''}>`
             : '';
-        const thumb = content.imageUrl
-            ? `<img class="post-thumb" src="${escapeAttr(content.imageUrl)}" alt="" loading="lazy">`
+        const images = postImages(content);
+        const thumb = images.length
+            ? `<div class="post-thumb-wrap"><img class="post-thumb" src="${escapeAttr(images[0])}" alt="" loading="lazy">${images.length > 1 ? `<span class="post-thumb-count" title="${images.length} images">${images.length}</span>` : ''}</div>`
             : '<div class="post-thumb post-thumb-empty"></div>';
         const tags = [
             `<span class="channel-badge post-channel">${escapeHtml(CHANNEL_LABELS[post.Channel] || post.Channel)}</span>`,
@@ -415,53 +416,143 @@
 
     // ---- Edit post modal ----
 
+    // A post's images in order: PostContent.imageUrls, else the single
+    // imageUrl (what generated posts have). Same rule as the server.
+    const MAX_POST_IMAGES = 10;
+    function postImages(content) {
+        const list = Array.isArray(content?.imageUrls) ? content.imageUrls.filter(Boolean) : [];
+        if (list.length) return list.slice(0, MAX_POST_IMAGES);
+        return content?.imageUrl ? [content.imageUrl] : [];
+    }
+
+    // What each channel does with several images.
+    const MULTI_IMAGE_NOTES = {
+        facebook: 'Several images post as one Facebook post with all of them.',
+        instagram: 'Several images post as a carousel people swipe through. Each one is fitted to the same tall shape (4:5), never cropped.',
+        tiktok: 'Several images post as a TikTok photo post.',
+        email: 'Every image appears in the email, in this order.'
+    };
+
     let editPostId = null;
-    let editPostImageDataUrl = null; // set only if a replacement file was picked
+    let editPostChannel = null;
+    // [{ url }] for saved images, [{ dataUrl }] for ones picked but not yet uploaded.
+    let editImages = [];
+    let editImagesChanged = false;
 
     function openEditPostModal(postId) {
         const post = posts.find(p => p.ID === postId);
         if (!post) return;
         editPostId = postId;
-        editPostImageDataUrl = null;
+        editPostChannel = post.Channel;
+        editImages = postImages(post.PostContent).map(url => ({ url }));
+        editImagesChanged = false;
 
         document.getElementById('edit-post-caption').value = post.PostContent?.caption || '';
         document.getElementById('edit-post-image-upload').value = '';
         document.getElementById('edit-post-error').classList.add('d-none');
-
-        const imageUrl = post.PostContent?.imageUrl || '';
-        const previewEl = document.getElementById('edit-post-image-preview');
-        const emptyEl = document.getElementById('edit-post-image-empty');
-        previewEl.src = imageUrl;
-        previewEl.style.display = imageUrl ? 'block' : 'none';
-        emptyEl.style.display = imageUrl ? 'none' : 'block';
+        renderEditImages();
 
         bootstrap.Modal.getOrCreateInstance(document.getElementById('edit-post-modal')).show();
     }
 
-    function handleEditPostImageUpload(event) {
-        const file = event.target.files[0];
-        if (!file) return;
-        if (!file.type.startsWith('image/')) {
-            UIDialogs.fieldError(event.target, 'Choose an image file.');
-            event.target.value = '';
+    function renderEditImages() {
+        const container = document.getElementById('edit-post-images');
+        container.innerHTML = editImages.map((image, index) => `
+            <div class="edit-image">
+                <img src="${escapeAttr(image.url || image.dataUrl)}" alt="Image ${index + 1}">
+                ${index === 0 && editImages.length > 1 ? '<span class="edit-image-first">First</span>' : ''}
+                <div class="edit-image-actions">
+                    <button type="button" class="btn btn-outline-secondary" data-image-action="left" data-index="${index}" aria-label="Move image ${index + 1} earlier"${index === 0 ? ' disabled' : ''}>&lsaquo;</button>
+                    <button type="button" class="btn btn-outline-danger" data-image-action="remove" data-index="${index}" aria-label="Remove image ${index + 1}">Remove</button>
+                    <button type="button" class="btn btn-outline-secondary" data-image-action="right" data-index="${index}" aria-label="Move image ${index + 1} later"${index === editImages.length - 1 ? ' disabled' : ''}>&rsaquo;</button>
+                </div>
+            </div>`).join('');
+        document.getElementById('edit-post-image-empty').style.display = editImages.length ? 'none' : 'block';
+        document.getElementById('edit-post-image-count').textContent = editImages.length
+            ? `${editImages.length} of ${MAX_POST_IMAGES}` : '';
+        document.getElementById('edit-post-image-note').textContent = editImages.length > 1
+            ? (MULTI_IMAGE_NOTES[editPostChannel] || '') : '';
+        const full = editImages.length >= MAX_POST_IMAGES;
+        document.querySelector('label[for="edit-post-image-upload"]').classList.toggle('disabled', full);
+        document.getElementById('edit-post-image-upload').disabled = full;
+    }
+
+    function handleEditImageAction(event) {
+        const button = event.target.closest('button[data-image-action]');
+        if (!button) return;
+        const index = Number(button.dataset.index);
+        const action = button.dataset.imageAction;
+        if (action === 'remove') {
+            editImages.splice(index, 1);
+        } else {
+            const target = action === 'left' ? index - 1 : index + 1;
+            if (target < 0 || target >= editImages.length) return;
+            [editImages[index], editImages[target]] = [editImages[target], editImages[index]];
+        }
+        editImagesChanged = true;
+        renderEditImages();
+    }
+
+    function readAsDataUrl(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = (e) => resolve(e.target.result);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(file);
+        });
+    }
+
+    function showEditError(message) {
+        const errorEl = document.getElementById('edit-post-error');
+        errorEl.textContent = message;
+        errorEl.classList.remove('d-none');
+    }
+
+    async function handleEditPostImageUpload(event) {
+        const input = event.target;
+        const files = [...input.files];
+        input.value = '';
+        if (!files.length) return;
+        document.getElementById('edit-post-error').classList.add('d-none');
+        const room = MAX_POST_IMAGES - editImages.length;
+        if (room <= 0) {
+            showEditError(`A post can have up to ${MAX_POST_IMAGES} images.`);
             return;
         }
-        // 4 MB raw: it's base64-encoded into a JSON body (the server resizes
-        // it), which has to stay under Lambda's 6 MB request limit.
-        if (file.size > 4 * 1024 * 1024) {
-            UIDialogs.fieldError(event.target, 'That image is over 4 MB. Choose a smaller one.');
-            event.target.value = '';
-            return;
+        const problems = [];
+        const accepted = [];
+        for (const file of files) {
+            // 4 MB raw: each is base64-encoded into its own request (the
+            // server resizes it), which has to stay under Lambda's 6 MB limit.
+            if (!file.type.startsWith('image/')) problems.push(`${file.name} isn't an image.`);
+            else if (file.size > 4 * 1024 * 1024) problems.push(`${file.name} is over 4 MB.`);
+            else accepted.push(file);
         }
-        const reader = new FileReader();
-        reader.onload = (e) => {
-            editPostImageDataUrl = e.target.result;
-            const previewEl = document.getElementById('edit-post-image-preview');
-            previewEl.src = editPostImageDataUrl;
-            previewEl.style.display = 'block';
-            document.getElementById('edit-post-image-empty').style.display = 'none';
-        };
-        reader.readAsDataURL(file);
+        if (accepted.length > room) {
+            problems.push(`Only ${room} more image${room === 1 ? '' : 's'} fit (${MAX_POST_IMAGES} at most); the rest were left out.`);
+            accepted.length = room;
+        }
+        for (const file of accepted) {
+            editImages.push({ dataUrl: await readAsDataUrl(file) });
+        }
+        if (accepted.length) editImagesChanged = true;
+        renderEditImages();
+        if (problems.length) showEditError(problems.join(' '));
+    }
+
+    async function uploadPendingImages() {
+        for (const image of editImages) {
+            if (image.url) continue;
+            const response = await fetch(`${API_URL}/api/marketing/posts/${editPostId}/images`, {
+                method: 'POST',
+                headers: authHeaders(),
+                body: JSON.stringify({ imageDataUrl: image.dataUrl })
+            });
+            const data = await response.json();
+            if (!data.success) throw new Error(data.message || "Couldn't upload an image.");
+            image.url = data.imageUrl;
+            delete image.dataUrl;
+        }
     }
 
     async function saveEditPost() {
@@ -470,10 +561,14 @@
         const saveBtn = document.getElementById('edit-post-save-btn');
         saveBtn.disabled = true;
 
-        const body = { caption: document.getElementById('edit-post-caption').value };
-        if (editPostImageDataUrl) body.imageDataUrl = editPostImageDataUrl;
-
         try {
+            const body = { caption: document.getElementById('edit-post-caption').value };
+            if (editImagesChanged) {
+                saveBtn.textContent = 'Uploading...';
+                await uploadPendingImages();
+                body.imageUrls = editImages.map(image => image.url);
+            }
+            saveBtn.textContent = 'Saving...';
             const response = await fetch(`${API_URL}/api/marketing/posts/${editPostId}`, {
                 method: 'PUT',
                 headers: authHeaders(),
@@ -489,10 +584,11 @@
             await load();
         } catch (error) {
             console.error('Error saving post edit:', error);
-            errorEl.textContent = 'Could not save changes.';
+            errorEl.textContent = error.message || 'Could not save changes.';
             errorEl.classList.remove('d-none');
         } finally {
             saveBtn.disabled = false;
+            saveBtn.textContent = 'Save';
         }
     }
 
@@ -568,5 +664,6 @@
 
         document.getElementById('edit-post-save-btn').addEventListener('click', saveEditPost);
         document.getElementById('edit-post-image-upload').addEventListener('change', handleEditPostImageUpload);
+        document.getElementById('edit-post-images').addEventListener('click', handleEditImageAction);
     });
 })();

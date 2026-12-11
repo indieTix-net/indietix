@@ -196,3 +196,56 @@
         max-width: none;
     }
 }
+
+/* ---- Edit box: several images per post ---- */
+.edit-images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.edit-image {
+    position: relative;
+    width: 96px;
+}
+.edit-image img {
+    width: 96px;
+    height: 96px;
+    object-fit: cover;
+    border-radius: 6px;
+    display: block;
+    background: rgba(255, 255, 255, 0.06);
+}
+.edit-image .edit-image-first {
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    font-size: 0.7rem;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.7);
+    color: #fff;
+}
+.edit-image-actions {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 2px;
+}
+.edit-image-actions button {
+    padding: 0 6px;
+    font-size: 0.75rem;
+    line-height: 1.4;
+}
+.post-thumb-wrap {
+    position: relative;
+    flex: 0 0 auto;
+}
+.post-thumb-count {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    font-size: 0.7rem;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.75);
+    color: #fff;
+}

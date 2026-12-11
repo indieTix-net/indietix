@@ -109,6 +109,21 @@ test('sendEmailPost: partial failure across recipients still counts as an overal
   assert.equal(result.failedRecipients.length, 1);
 });
 
+test('sendEmailPost: a post with several images puts every one in the email, in order', async () => {
+  await client.query(`DELETE FROM "MarketingEmailContact"`);
+  await client.query(`INSERT INTO "MarketingEmailContact" ("Email", "Status", "UnsubscribeToken") VALUES ('one@example.com', 'active', 'tok-cccccccccccccccccccccccc')`);
+  const raw = [];
+  sesMock.on(SendRawEmailCommand).callsFake((input) => { raw.push(Buffer.from(input.RawMessage.Data).toString()); return { MessageId: 'msg-2' }; });
+  const post = await insertPost({ channel: 'email' });
+  post.PostContent = { caption: 'Pics', imageUrl: 'https://img.example/first.jpg', imageUrls: ['https://img.example/first.jpg', 'https://img.example/second.jpg'] };
+  const result = await sendEmailPost(client, post, { item_data: { name: 'Movie' } }, 'send_due_posts_test');
+  assert.equal(result.imageUrl, 'https://img.example/first.jpg');
+  const message = raw[0].replace(/=\r?\n/g, '').replace(/=3D/g, '=');
+  const first = message.indexOf('https://img.example/first.jpg');
+  const second = message.indexOf('https://img.example/second.jpg');
+  assert.ok(first > -1 && second > first, 'both images, first one first');
+});
+
 test('sendEmailPost: ALL recipients failing throws rather than silently "succeeding"', async () => {
   await client.query(`DELETE FROM "MarketingEmailContact"`);
   await client.query(
