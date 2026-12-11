@@ -207,7 +207,8 @@
     position: relative;
     width: 96px;
 }
-.edit-image img {
+.edit-image img,
+.edit-image video {
     width: 96px;
     height: 96px;
     object-fit: cover;
@@ -244,6 +245,32 @@
     right: 4px;
     bottom: 4px;
     font-size: 0.7rem;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.75);
+    color: #fff;
+}
+
+/* ---- Edit box: a video among the images ---- */
+.edit-image video {
+    object-fit: cover;
+}
+.edit-image .edit-image-video {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    font-size: 0.7rem;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.7);
+    color: #fff;
+    pointer-events: none;
+}
+.post-thumb-video {
+    position: absolute;
+    left: 4px;
+    bottom: 4px;
+    font-size: 0.65rem;
     padding: 0 5px;
     border-radius: 4px;
     background: rgba(0, 0, 0, 0.75);

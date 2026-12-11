@@ -1,6 +1,6 @@
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer, stopTestServer, squareHandlers, resetSquareHandlers, sesHandlers } from './helpers/testServer.mjs';
+import { startTestServer, stopTestServer, squareHandlers, resetSquareHandlers, sesHandlers, s3Handlers, resetV2Handlers } from './helpers/testServer.mjs';
 
 let ctx;
 
@@ -379,6 +379,122 @@ test('PUT /api/marketing/posts/:postId: an empty imageUrls removes every image',
   assert.equal(json.postContent.imageUrls, undefined);
 });
 
+// ---- one video per post ----
+
+async function videoUploadFor(postId, { contentType = 'video/mp4', size = 20 * 1024 * 1024 } = {}) {
+  return ctx.request('POST', `/api/marketing/posts/${postId}/video-upload`, { token: ctx.clientToken, body: { contentType, size } });
+}
+
+test('POST /api/marketing/posts/:postId/video-upload: a presigned POST into the post\'s own folder, held to type and 300 MB', async () => {
+  resetV2Handlers();
+  let params;
+  s3Handlers.createPresignedPost = async (p) => { params = p; return { url: 'https://bucket.example', fields: { ...p.Fields } }; };
+  const postId = await insertPost({ status: 'draft', channel: 'instagram' });
+  const { status, json } = await videoUploadFor(postId);
+  assert.equal(status, 200);
+  assert.match(json.videoUrl, new RegExp(`^${POST_IMAGE_PREFIX(postId).replace(/[.]/g, '\\.')}\\d+_\\d+_video\\.mp4$`));
+  assert.equal(json.upload.url, 'https://bucket.example');
+  assert.equal(json.upload.fields.key, params.Fields.key);
+  assert.ok(json.videoUrl.endsWith(params.Fields.key));
+  assert.deepEqual(params.Conditions, [['content-length-range', 1, 300 * 1024 * 1024], ['eq', '$Content-Type', 'video/mp4']]);
+  const mov = await videoUploadFor(postId, { contentType: 'video/quicktime' });
+  assert.match(mov.json.videoUrl, /_video\.mov$/);
+});
+
+test('POST /api/marketing/posts/:postId/video-upload: wrong type, too big, or a sent post is refused', async () => {
+  resetV2Handlers();
+  const postId = await insertPost({ status: 'draft' });
+  assert.equal((await videoUploadFor(postId, { contentType: 'video/webm' })).status, 400);
+  assert.equal((await videoUploadFor(postId, { contentType: 'text/html' })).status, 400);
+  assert.equal((await videoUploadFor(postId, { size: 301 * 1024 * 1024 })).status, 400);
+  assert.equal((await videoUploadFor(postId, { size: '5' })).status, 400);
+  const sent = await insertPost({ status: 'sent', scheduledFor: '2026-06-02 09:00:00' });
+  assert.equal((await videoUploadFor(sent)).status, 400);
+});
+
+test('PUT /api/marketing/posts/:postId: saves an uploaded video with its still, place and size; Instagram may mix', async () => {
+  resetV2Handlers();
+  let headKey;
+  s3Handlers.headObject = async (p) => { headKey = p.Key; return { ContentLength: 5_000_000 }; };
+  const postId = await insertPost({ status: 'draft', channel: 'instagram', postContent: { caption: 'c', imageUrl: 'https://img.example/square.jpg' } });
+  const { videoUrl } = (await videoUploadFor(postId)).json;
+  const stillUrl = `${POST_IMAGE_PREFIX(postId)}1_2_poster.jpg`;
+  const { status, json } = await ctx.request('PUT', `/api/marketing/posts/${postId}`, {
+    token: ctx.clientToken,
+    body: { imageUrls: ['https://img.example/square.jpg'], videoUrl, videoStillUrl: stillUrl, videoPosition: 1, videoDurationSec: 92.34, videoWidth: 1080, videoHeight: 1920 }
+  });
+  assert.equal(status, 200, JSON.stringify(json));
+  assert.ok(videoUrl.endsWith(headKey), 'checked the upload is really there');
+  assert.equal(json.postContent.videoUrl, videoUrl);
+  assert.equal(json.postContent.videoStillUrl, stillUrl);
+  assert.equal(json.postContent.videoPosition, 1);
+  assert.deepEqual([json.postContent.videoDurationSec, json.postContent.videoWidth, json.postContent.videoHeight], [92.3, 1080, 1920]);
+  assert.deepEqual(json.postContent.imageUrls, ['https://img.example/square.jpg']);
+
+  // Removing the image pulls the video's place back in range; the video stays.
+  const again = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { imageUrls: [] } });
+  assert.equal(again.json.postContent.videoPosition, 0);
+  assert.equal(again.json.postContent.videoUrl, videoUrl);
+  assert.equal(again.json.postContent.videoStillUrl, stillUrl);
+
+  // videoUrl null removes the video and everything about it.
+  const removed = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { videoUrl: null } });
+  for (const key of ['videoUrl', 'videoStillUrl', 'videoPosition', 'videoDurationSec', 'videoWidth', 'videoHeight']) {
+    assert.equal(removed.json.postContent[key], undefined, key);
+  }
+});
+
+test('PUT /api/marketing/posts/:postId: Facebook and TikTok take images OR a video, never both', async () => {
+  resetV2Handlers();
+  s3Handlers.headObject = async () => ({ ContentLength: 5_000_000 });
+  for (const channel of ['facebook', 'tiktok']) {
+    const postId = await insertPost({ status: 'draft', channel, postContent: { caption: 'c', imageUrl: 'https://img.example/square.jpg' } });
+    const { videoUrl } = (await videoUploadFor(postId)).json;
+    const both = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { videoUrl } });
+    assert.equal(both.status, 400, channel);
+    assert.match(both.json.message, /images or one video, not both/);
+    const videoOnly = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { imageUrls: [], videoUrl } });
+    assert.equal(videoOnly.status, 200, channel);
+    assert.equal(videoOnly.json.postContent.imageUrl, undefined);
+    // Adding images back while the video is there is refused too.
+    const addImages = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { imageUrls: [`${POST_IMAGE_PREFIX(postId)}1_poster.jpg`] } });
+    assert.equal(addImages.status, 400, channel);
+  }
+});
+
+test('PUT /api/marketing/posts/:postId: a video that is not this post\'s, never finished uploading, or an outside still is refused', async () => {
+  resetV2Handlers();
+  const postId = await insertPost({ status: 'draft', channel: 'email' });
+  const outside = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { videoUrl: 'https://evil.example/x_video.mp4' } });
+  assert.equal(outside.status, 400);
+  const otherPost = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { videoUrl: `${POST_IMAGE_PREFIX(postId + 1000)}1_2_video.mp4` } });
+  assert.equal(otherPost.status, 400);
+  const notImage = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { videoUrl: `${POST_IMAGE_PREFIX(postId)}1_poster.jpg` } });
+  assert.equal(notImage.status, 400);
+
+  s3Handlers.headObject = async () => { throw Object.assign(new Error('NotFound'), { code: 'NotFound' }); };
+  const missing = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { videoUrl: `${POST_IMAGE_PREFIX(postId)}1_2_video.mp4` } });
+  assert.equal(missing.status, 400);
+  assert.match(missing.json.message, /didn't finish uploading/);
+
+  s3Handlers.headObject = async () => ({ ContentLength: 5_000_000 });
+  const badStill = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { videoUrl: `${POST_IMAGE_PREFIX(postId)}1_2_video.mp4`, videoStillUrl: 'https://evil.example/still.jpg' } });
+  assert.equal(badStill.status, 400);
+  const tooMany = await ctx.request('PUT', `/api/marketing/posts/${postId}`, {
+    token: ctx.clientToken,
+    body: { imageUrls: Array.from({ length: 10 }, (_, i) => `${POST_IMAGE_PREFIX(postId)}${i}_poster.jpg`), videoUrl: `${POST_IMAGE_PREFIX(postId)}1_2_video.mp4` }
+  });
+  assert.equal(tooMany.status, 400);
+  assert.match(tooMany.json.message, /10 images and videos together/);
+});
+
+test('PUT /api/marketing/posts/:postId: a post whose video Instagram is processing cannot be changed', async () => {
+  const postId = await insertPost({ status: 'approved', channel: 'instagram', postContent: { caption: 'c', videoUrl: 'v', instagramPending: { containerId: 'reel-1', startedAt: '2026-06-01T00:00:00Z', childIds: [] } } });
+  const { status, json } = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { caption: 'new' } });
+  assert.equal(status, 409);
+  assert.match(json.message, /Instagram is processing/);
+});
+
 test('PUT /api/marketing/posts/:postId: a sent post cannot be edited', async () => {
   const postId = await insertPost({ status: 'sent' });
   const { status } = await ctx.request('PUT', `/api/marketing/posts/${postId}`, { token: ctx.clientToken, body: { caption: 'x' } });
@@ -460,6 +576,35 @@ test('POST /api/marketing/posts/:postId/send-now: a post with several images put
     const first = decoded.indexOf('https://img.example/first.jpg');
     const second = decoded.indexOf('https://img.example/second.jpg');
     assert.ok(first > -1 && second > first, 'both images, first one first');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('POST /api/marketing/posts/:postId/send-now: a video shows as its still linked to the video, with a Watch link', async () => {
+  const video = 'https://bucket.example/movie-posters/marketing_post_1_2_3_video.mp4';
+  const postId = await insertPost({ status: 'approved', channel: 'email', postContent: { caption: 'Trailer', imageUrl: 'https://img.example/first.jpg', imageUrls: ['https://img.example/first.jpg'], videoUrl: video, videoStillUrl: 'https://img.example/still.jpg', videoPosition: 0 } });
+  await ctx.pgClient.query(`INSERT INTO "MarketingEmailContact" ("Email", "Status", "UnsubscribeToken") VALUES ('contact1@example.com', 'active', 'tok1')`);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    if (url.startsWith('https://connect.squareup.com/v2/catalog/object/')) {
+      return { ok: true, status: 200, json: async () => ({ object: { id: 'ITEM-POST', item_data: { name: 'Test Movie' } } }) };
+    }
+    return originalFetch(url, opts);
+  };
+  const emailsSent = [];
+  sesHandlers.sendRawEmail = async (params) => { emailsSent.push(params); return { MessageId: 'mock-id' }; };
+  try {
+    const { status } = await ctx.request('POST', `/api/marketing/posts/${postId}/send-now`, { token: ctx.clientToken });
+    assert.equal(status, 200);
+    const decoded = Buffer.from(emailsSent[0].RawMessage.Data).toString().replace(/=\r?\n/g, '').replace(/=3D/g, '=');
+    const still = decoded.indexOf('https://img.example/still.jpg');
+    const image = decoded.indexOf('https://img.example/first.jpg');
+    assert.ok(still > -1 && image > still, 'video (at place 0) before the image');
+    assert.match(decoded, /Watch the video/);
+    assert.ok(decoded.includes(`href="${video}"`));
+    const row = await ctx.pgClient.query(`SELECT "PostContent" FROM "MarketingPost" WHERE "ID" = $1`, [postId]);
+    assert.equal(row.rows[0].PostContent.imageUrl, 'https://img.example/first.jpg');
   } finally {
     globalThis.fetch = originalFetch;
   }

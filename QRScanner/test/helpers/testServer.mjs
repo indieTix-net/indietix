@@ -86,7 +86,8 @@ function defaultS3Handlers() {
     copyObject: async () => ({}),
     headObject: async () => ({ ContentLength: 0 }),
     getBucketCors: async () => ({ CORSRules: [] }),
-    putBucketCors: async () => ({})
+    putBucketCors: async () => ({}),
+    createPresignedPost: async (params) => ({ url: `https://${params.Bucket}.s3.amazonaws.com`, fields: { ...params.Fields, Policy: 'mock-policy', 'X-Amz-Signature': 'mock-signature' } })
   };
 }
 
@@ -295,6 +296,10 @@ function patchAwsV2() {
   }
   // getSignedUrlPromise is itself already a promise-returning method (no
   // .promise() wrapper) on the real SDK -- match that shape exactly.
+  // createPresignedPost is callback-style on the real SDK.
+  AWS.S3.prototype.createPresignedPost = function (params, callback) {
+    Promise.resolve(s3Handlers.createPresignedPost(params)).then(data => callback(null, data), error => callback(error));
+  };
   AWS.S3.prototype.getSignedUrlPromise = function (operation, params) {
     return Promise.resolve(s3Handlers.getSignedUrlPromise(operation, params));
   };

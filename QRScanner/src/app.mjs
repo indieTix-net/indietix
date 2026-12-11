@@ -7845,6 +7845,163 @@ app.post('/api/marketing/posts/:postId/images', requireAuth, requirePermission('
 });
 // ---- END MARKETING POST IMAGES ----
 
+// ---- MARKETING POST VIDEO ----
+// One video per post (Marketing Posts -> Edit, 2026-12-11). Videos are far
+// over Lambda's 6 MB request limit, so the browser uploads straight to the
+// venue bucket with a presigned POST that S3 itself holds to the type and
+// size; the file lands in the public movie-posters/ folder (Meta and TikTok
+// fetch it from there) as movie-posters/marketing_post_<ID>_<time>_<n>_video.<ext>.
+// Nothing changes on the post until the edit is saved with its videoUrl.
+// 300 MB is Instagram's Reel limit, the smallest of the three platforms.
+// PostContent: videoUrl, videoStillUrl (a frame the browser grabbed,
+// uploaded through the images route; email shows it), videoPosition (place
+// among the images), videoDurationSec/videoWidth/videoHeight (for the page).
+// Facebook and TikTok posts hold images OR the video, never both.
+const MARKETING_VIDEO_MAX_BYTES = 300 * 1024 * 1024;
+const MARKETING_VIDEO_TYPES = { 'video/mp4': 'mp4', 'video/quicktime': 'mov' };
+const MARKETING_VIDEO_ONE_KIND_CHANNELS = new Set(['facebook', 'tiktok']);
+
+function marketingPostVideoPattern(clientId, postId) {
+  const prefix = marketingPostUploadPrefix(clientId, postId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^${prefix}\\d+_\\d+_video\\.(mp4|mov)$`);
+}
+
+function createPresignedPostAsync(params) {
+  return new Promise((resolve, reject) => {
+    s3.createPresignedPost(params, (error, data) => (error ? reject(error) : resolve(data)));
+  });
+}
+
+app.post('/api/marketing/posts/:postId/video-upload', requireAuth, requirePermission('marketing'), async (req, res) => {
+  const { contentType, size } = req.body || {};
+  const extension = MARKETING_VIDEO_TYPES[contentType];
+  if (!extension) {
+    return res.status(400).json({ success: false, message: 'Choose an MP4 or MOV video.' });
+  }
+  if (!Number.isInteger(size) || size <= 0 || size > MARKETING_VIDEO_MAX_BYTES) {
+    return res.status(400).json({ success: false, message: 'A video can be up to 300 MB.' });
+  }
+  let userPool;
+  try {
+    userPool = await createDbConnection(req.user.dbName);
+    const loaded = await loadEditableMarketingPost(userPool, req.params.postId);
+    await userPool.end();
+    userPool = null;
+    if (!loaded.post) return res.status(loaded.status).json({ success: false, message: loaded.message });
+    const bucketName = globalConfig.S3_BUCKET_PREFIX + req.user.dbName.toLowerCase();
+    const key = `movie-posters/marketing_post_${loaded.post.ID}_${Date.now()}_${crypto.randomInt(1000, 10000)}_video.${extension}`;
+    const presigned = await createPresignedPostAsync({
+      Bucket: bucketName,
+      Fields: { key, 'Content-Type': contentType },
+      Conditions: [['content-length-range', 1, MARKETING_VIDEO_MAX_BYTES], ['eq', '$Content-Type', contentType]],
+      Expires: 900
+    });
+    return res.json({
+      success: true,
+      upload: { url: presigned.url, fields: presigned.fields },
+      videoUrl: `https://${bucketName}.s3.${globalConfig.AWS_REGION}.amazonaws.com/${key}`
+    });
+  } catch (error) {
+    console.error('Error preparing marketing post video upload:', error);
+    if (userPool) await userPool.end();
+    return res.status(500).json({ success: false, message: "Couldn't start the video upload. Try again." });
+  }
+});
+
+// Applies the video fields of an edit to newContent. Returns an error
+// message for a 400, or null.
+async function applyMarketingPostVideoEdit(newContent, post, body, clientId) {
+  const { videoUrl, videoStillUrl, videoPosition, videoDurationSec, videoWidth, videoHeight } = body;
+  if (videoUrl === undefined) return null;
+  const VIDEO_KEYS = ['videoUrl', 'videoStillUrl', 'videoPosition', 'videoDurationSec', 'videoWidth', 'videoHeight'];
+  if (videoUrl === null || videoUrl === '') {
+    for (const key of VIDEO_KEYS) delete newContent[key];
+    return null;
+  }
+  if (typeof videoUrl !== 'string') return 'That video is not part of this post. Add it again.';
+  const current = post.PostContent || {};
+  if (videoUrl !== current.videoUrl) {
+    if (!marketingPostVideoPattern(clientId, post.ID).test(videoUrl)) return 'That video is not part of this post. Add it again.';
+    const bucketName = globalConfig.S3_BUCKET_PREFIX + clientId.toLowerCase();
+    const key = decodeURIComponent(new URL(videoUrl).pathname.slice(1));
+    try {
+      const head = await s3.headObject({ Bucket: bucketName, Key: key }).promise();
+      if (!head.ContentLength || head.ContentLength > MARKETING_VIDEO_MAX_BYTES) return "The video didn't finish uploading. Add it again.";
+    } catch (error) {
+      return "The video didn't finish uploading. Add it again.";
+    }
+  }
+  let still = null;
+  if (typeof videoStillUrl === 'string' && videoStillUrl) {
+    if (videoStillUrl !== current.videoStillUrl && !videoStillUrl.startsWith(marketingPostUploadPrefix(clientId, post.ID))) {
+      return 'That video picture is not part of this post. Add the video again.';
+    }
+    still = videoStillUrl;
+  } else if (videoUrl === current.videoUrl && videoStillUrl === undefined) {
+    still = current.videoStillUrl || null;
+  }
+  for (const key of VIDEO_KEYS) delete newContent[key];
+  newContent.videoUrl = videoUrl;
+  if (still) newContent.videoStillUrl = still;
+  const imageCount = marketingPostImageUrls(newContent).length;
+  const position = Number.isInteger(videoPosition) ? videoPosition : (Number.isInteger(current.videoPosition) ? current.videoPosition : 0);
+  newContent.videoPosition = Math.min(Math.max(position, 0), imageCount);
+  const keep = (value, prior) => {
+    const n = value === undefined ? prior : value;
+    return Number.isFinite(n) && n > 0 ? Math.round(n * 10) / 10 : undefined;
+  };
+  const sameVideo = videoUrl === current.videoUrl;
+  const duration = keep(videoDurationSec, sameVideo ? current.videoDurationSec : undefined);
+  const width = keep(videoWidth, sameVideo ? current.videoWidth : undefined);
+  const height = keep(videoHeight, sameVideo ? current.videoHeight : undefined);
+  if (duration) newContent.videoDurationSec = duration;
+  if (width) newContent.videoWidth = Math.round(width);
+  if (height) newContent.videoHeight = Math.round(height);
+  return null;
+}
+
+// The rules every saved post must meet once images and video are combined.
+function marketingPostMediaProblem(content, channel) {
+  const images = marketingPostImageUrls(content).length;
+  const hasVideo = typeof content.videoUrl === 'string' && !!content.videoUrl;
+  if (hasVideo && images && MARKETING_VIDEO_ONE_KIND_CHANNELS.has(channel)) {
+    const name = channel === 'tiktok' ? 'TikTok' : 'Facebook';
+    return `${name} posts can have images or one video, not both. Remove the images or the video.`;
+  }
+  if (images + (hasVideo ? 1 : 0) > MAX_MARKETING_POST_IMAGES) {
+    return `A post can have up to ${MAX_MARKETING_POST_IMAGES} images and videos together.`;
+  }
+  return null;
+}
+
+// The post's images and video in order, and how email shows them (a video
+// = its still linked to the file, plus a Watch button). Mirrors
+// marketingEngine's postMedia / emailMediaHtml; keep them in step.
+function marketingPostMedia(content) {
+  const media = marketingPostImageUrls(content).map(url => ({ type: 'image', url }));
+  if (typeof content?.videoUrl === 'string' && content.videoUrl) {
+    const wanted = Number.isInteger(content.videoPosition) ? content.videoPosition : 0;
+    media.splice(Math.min(Math.max(wanted, 0), media.length), 0, {
+      type: 'video', url: content.videoUrl, stillUrl: typeof content.videoStillUrl === 'string' && content.videoStillUrl ? content.videoStillUrl : null
+    });
+  }
+  return media.slice(0, MAX_MARKETING_POST_IMAGES);
+}
+
+function marketingEmailMediaHtml(media) {
+  const attr = (str) => String(str || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  return media.map(entry => {
+    if (entry.type !== 'video') {
+      return `<img src="${attr(entry.url)}" alt="" style="display:block;max-width:100%;border-radius:8px;margin-bottom:16px;">`;
+    }
+    const still = entry.stillUrl
+      ? `<a href="${attr(entry.url)}"><img src="${attr(entry.stillUrl)}" alt="Watch the video" style="display:block;max-width:100%;border-radius:8px;margin-bottom:8px;"></a>`
+      : '';
+    return `${still}<p style="margin:0 0 16px;"><a href="${attr(entry.url)}" style="display:inline-block;padding:8px 16px;border-radius:6px;background:#222;color:#fff;text-decoration:none;">&#9654; Watch the video</a></p>`;
+  }).join('');
+}
+// ---- END MARKETING POST VIDEO ----
+
 // Edit a post's caption and/or image before it's sent. Restricted to
 // draft/approved -- editing something already sent doesn't make sense.
 // imageDataUrl (base64, from a file input) is optional; when provided it's
@@ -7855,6 +8012,7 @@ app.post('/api/marketing/posts/:postId/images', requireAuth, requirePermission('
 // POST /api/marketing/posts/:postId/images. An empty list removes them all.
 app.put('/api/marketing/posts/:postId', requireAuth, requirePermission('marketing'), async (req, res) => {
   const { caption, imageDataUrl, imageUrls } = req.body;
+  const videoEdit = ['videoUrl', 'videoStillUrl', 'videoPosition'].some(key => req.body[key] !== undefined);
 
   let userPool;
   try {
@@ -7869,6 +8027,12 @@ app.put('/api/marketing/posts/:postId', requireAuth, requirePermission('marketin
     if (post.Status !== 'draft' && post.Status !== 'approved') {
       await userPool.end();
       return res.status(400).json({ success: false, message: 'Only draft or approved posts can be edited' });
+    }
+    // Instagram/TikTok already has this post's video and is processing it
+    // (marketingEngine's two-phase send); changing it now would be lost.
+    if (post.PostContent?.instagramPending || post.PostContent?.tiktokPending) {
+      await userPool.end();
+      return res.status(409).json({ success: false, message: `${post.Channel === 'tiktok' ? 'TikTok' : 'Instagram'} is processing this post's video right now, so it can't be changed. It posts within the hour, or shows under Problems if it can't.` });
     }
 
     const newContent = { ...(post.PostContent || {}) };
@@ -7900,6 +8064,25 @@ app.put('/api/marketing/posts/:postId', requireAuth, requirePermission('marketin
         req.user.dbName
       );
       delete newContent.imageUrls;
+    }
+
+    if (videoEdit) {
+      const videoProblem = req.body.videoUrl === undefined
+        ? 'Send the videoUrl with the other video details.'
+        : await applyMarketingPostVideoEdit(newContent, post, req.body, req.user.dbName);
+      if (videoProblem) {
+        await userPool.end();
+        return res.status(400).json({ success: false, message: videoProblem });
+      }
+    } else if (newContent.videoUrl) {
+      // Images changed around a kept video: keep its place in range.
+      const imageCount = marketingPostImageUrls(newContent).length;
+      newContent.videoPosition = Math.min(Math.max(Number.isInteger(newContent.videoPosition) ? newContent.videoPosition : 0, 0), imageCount);
+    }
+    const mediaProblem = marketingPostMediaProblem(newContent, post.Channel);
+    if (mediaProblem) {
+      await userPool.end();
+      return res.status(400).json({ success: false, message: mediaProblem });
     }
 
     await userPool.query(
@@ -8332,10 +8515,11 @@ app.post('/api/marketing/posts/:postId/send-now', requireAuth, requirePermission
     // true for a digest -- the composed background+text image is set at
     // generation time); otherwise fall back to the Square item's own
     // catalog image automatically.
-    const storedImages = marketingPostImageUrls(post.PostContent);
-    const fallbackImage = storedImages.length ? null : (item ? await resolveItemImageUrl(clientConfig.SQUARE_ACCESS_TOKEN, item) : null);
-    const images = storedImages.length ? storedImages : (fallbackImage ? [fallbackImage] : []);
-    const imageUrl = images[0] || null;
+    const storedMedia = marketingPostMedia(post.PostContent);
+    const fallbackImage = storedMedia.length ? null : (item ? await resolveItemImageUrl(clientConfig.SQUARE_ACCESS_TOKEN, item) : null);
+    const media = storedMedia.length ? storedMedia : (fallbackImage ? [{ type: 'image', url: fallbackImage }] : []);
+    const imageUrl = media.find(entry => entry.type === 'image')?.url || null;
+    const video = media.find(entry => entry.type === 'video');
     const escapeForHtml = (str) => (str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
     let successCount = 0;
@@ -8345,9 +8529,9 @@ app.post('/api/marketing/posts/:postId/send-now', requireAuth, requirePermission
         const unsubscribeUrl = baseUrl
           ? `${baseUrl}/email-unsubscribe.html?token=${contact.UnsubscribeToken}&client=${req.user.dbName}`
           : null;
-        const body = `${caption}${unsubscribeUrl ? `\n\n---\nDon't want these emails? Unsubscribe: ${unsubscribeUrl}` : ''}`;
+        const body = `${caption}${video ? `\n\nWatch the video: ${video.url}` : ''}${unsubscribeUrl ? `\n\n---\nDon't want these emails? Unsubscribe: ${unsubscribeUrl}` : ''}`;
         const html = `
-          ${images.map(url => `<img src="${url}" alt="" style="display:block;max-width:100%;border-radius:8px;margin-bottom:16px;">`).join('')}
+          ${marketingEmailMediaHtml(media)}
           <p style="font-size:16px;line-height:1.5;white-space:pre-wrap;">${escapeForHtml(caption)}</p>
           ${unsubscribeUrl ? `<hr style="margin:24px 0;border:none;border-top:1px solid #ddd;"><p style="font-size:12px;color:#888;"><a href="${unsubscribeUrl}">Unsubscribe</a> from these emails.</p>` : ''}
         `;
