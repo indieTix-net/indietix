@@ -114,3 +114,55 @@ test('GET /api/box-office-reports: edit permission; not view-only, door, filtere
   assert.equal((await get('from=2026-05-01', filtered.token)).status, 403);
   assert.equal((await ctx.request('GET', '/api/box-office-reports?from=2026-05-01', {})).status, 401);
 });
+
+// ---- GET /v1/box-office-reports (API key, scope box-office:read) ----
+
+async function createKey(scopes, dataFilter) {
+  const { status, json } = await ctx.request('POST', '/api/api-keys', { token: ctx.clientToken, body: { name: 'Reports', scopes, dataFilter } });
+  assert.equal(status, 201, JSON.stringify(json));
+  return json.key;
+}
+const v1Get = (query, key) => ctx.request('GET', `/v1/box-office-reports?${query}`, { token: key });
+
+test('GET /v1/box-office-reports: the same files as the page, as text by default and as a zip on request', async () => {
+  await ctx.pgClient.query(`DELETE FROM "ApiKey"`);
+  await insertTicket({ productDate: '2026-04-26 19:00:00', price: 10.93 });
+  await insertTicket({ productDate: '2026-04-27 21:00:00', price: 12 });
+  const key = await createKey(['box-office:read']);
+  const page = await get('from=2026-04-26&to=2026-04-27');
+  const pageFiles = readZip(Buffer.from(page.json.zip, 'base64'));
+
+  const { status, json } = await v1Get('from=2026-04-26&to=2026-04-27', key);
+  assert.equal(status, 200, JSON.stringify(json));
+  assert.equal(json.data.theater_id, '69938');
+  assert.equal(json.data.ebor_theatre_no, '902063');
+  assert.deepEqual(json.data.days.map(d => [d.date, d.rts_file, d.frg_file, d.tickets]), [
+    ['2026-04-26', 'RTS_69938_202604260000.csv', 'FRG_902063_202604260000.xml', 1],
+    ['2026-04-27', 'RTS_69938_202604270000.csv', 'FRG_902063_202604270000.xml', 1]
+  ]);
+  assert.deepEqual(Object.fromEntries(json.data.files.map(f => [f.name, f.content])), pageFiles);
+  assert.equal(json.data.files.find(f => f.name.endsWith('.xml')).content_type, 'application/xml');
+  assert.equal(json.data.zip_base64, undefined);
+
+  const zipped = await v1Get('from=2026-04-26&to=2026-04-27&format=zip', key);
+  assert.equal(zipped.status, 200);
+  assert.equal(zipped.json.data.file_name, 'box-office-2026-04-26-to-2026-04-27.zip');
+  assert.deepEqual(readZip(Buffer.from(zipped.json.data.zip_base64, 'base64')), pageFiles);
+  assert.equal(zipped.json.data.files, undefined);
+});
+
+test('GET /v1/box-office-reports: needs box-office:read; filtered keys, bad dates, long ranges and bad formats refused', async () => {
+  await ctx.pgClient.query(`DELETE FROM "ApiKey"`);
+  const salesOnly = await createKey(['reports:read']);
+  assert.equal((await v1Get('from=2026-04-26', salesOnly)).status, 403);
+  const filtered = await createKey(['box-office:read'], { datafilters: [{ event: 'Test Movie' }] });
+  const refused = await v1Get('from=2026-04-26', filtered);
+  assert.equal(refused.status, 403);
+  assert.equal(refused.json.error.code, 'forbidden');
+  const key = await createKey(['box-office:read']);
+  assert.equal((await v1Get('from=April', key)).json.error.code, 'invalid_date');
+  assert.equal((await v1Get('from=2026-04-27&to=2026-04-26', key)).status, 400);
+  assert.equal((await v1Get('from=2026-01-01&to=2026-03-31', key)).json.error.code, 'range_too_long');
+  assert.equal((await v1Get('from=2026-04-26&format=pdf', key)).json.error.code, 'invalid_format');
+  assert.equal((await ctx.request('GET', '/v1/box-office-reports?from=2026-04-26')).status, 401);
+});

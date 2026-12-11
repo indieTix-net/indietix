@@ -47,3 +47,5 @@ Some distributors don't get the nightly files automatically and ask the venue to
 4. The page lists each day's showtimes, tickets and gross. **Download again** saves the same .zip again.
 
 The files are built from your records as they are now, so a ticket refunded after its show night is left out, while the file sent that night still counted it. Downloading never sends anything to the reporting services. There's no FRG file without an **EBOR Theatre No.** in Client Settings.
+
+A reporting service or another program can fetch the same files itself through IndieTix's API: make a key under **Client Settings → API Keys** with **Read box office reports** checked (and no event filters, since the files cover every show), then request `/v1/box-office-reports?from=YYYY-MM-DD&to=YYYY-MM-DD`. The API reference (`api-docs.html` on your site) has the details.

@@ -1527,6 +1527,7 @@ document.addEventListener('DOMContentLoaded', function() {
         'orders:read': 'Orders',
         'orders:pii': 'Buyer contact info',
         'reports:read': 'Reports',
+        'box-office:read': 'Box office reports',
         'checkin:write': 'Check-in'
     };
 

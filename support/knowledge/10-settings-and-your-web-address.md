@@ -53,4 +53,4 @@ To keep one show off the public pages, open it on the **Showtimes** page and tic
 
 ## API keys
 
-Partners and kiosks can sell or look up tickets through IndieTix's public API with a key made under **API Keys**. Each key has its own permissions and can be limited to certain events; it's shown once when made, so store it safely. Revoke a key to stop it working.
+Partners and kiosks can sell or look up tickets through IndieTix's public API with a key made under **API Keys**. Each key has its own permissions (for example only **Read box office reports**, for a reporting service) and can be limited to certain events; it's shown once when made, so store it safely. Revoke a key to stop it working.
