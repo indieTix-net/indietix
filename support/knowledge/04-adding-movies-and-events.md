@@ -12,8 +12,9 @@ Add a show once and IndieTix creates the Square item for you: the ticket types, 
 4. Optionally **Upload Custom Poster** to replace the poster.
 5. Under **Add Showtimes**, pick the **Date**, **Time** and **Location** (a room from Client Settings → Event Locations), add any **Descriptors** (such as "Closed Caption" or "21+"), and choose **+ Add Showtime**. Repeat for every showtime.
    - **Capacity** starts at the room's seats from Client Settings (blank means no limit); change it for this showtime if you like. **Held seats** (passes, guests) are taken off what can be sold. See [Seats and selling out](#seats-and-selling-out).
-6. Tick **Create event(s) in Google Calendar** if you use it (set up in Client Settings).
-7. Choose **Create Item in Square**. The message tells you it's done, reminds you to set the item to pickup only on Square Online, and links to **Manage its showtimes** on the Showtimes page.
+6. Check the **Description for Square and Google Calendar** box under **Final Text**. It's built from the film's details (rating, genre, runtime, plot, director, cast) and follows any change you make to them. You can also type in it: add a line, cut the cast, or rewrite it. That exact text becomes the Square item's description and the text of each calendar event, which also gets the ticket link, room, descriptors and poster. Once you've typed in it, changing the details above no longer changes it. **Rebuild from the details above** starts it again from the details and drops your edits.
+7. Tick **Create event(s) in Google Calendar** if you use it (set up in Client Settings).
+8. Choose **Create Item in Square**. The message tells you it's done, reminds you to set the item to pickup only on Square Online, and links to **Manage its showtimes** on the Showtimes page.
 
 ## Add a live event
 
@@ -23,7 +24,8 @@ Add a show once and IndieTix creates the Square item for you: the ticket types, 
 2. Fill in the **Event Title** and **Description**, plus the performer if you like, and optionally **Upload Event Poster**.
 3. Choose **Continue to Showtimes →**.
 4. Add each showtime as for a movie: **Date**, **Time**, **Location**, optional **Descriptors**, **Capacity** and **Held seats**, then **+ Add Showtime**.
-5. Choose **Create Item in Square**.
+5. Check the **Description for Square and Google Calendar** box under **Final Text**: the performer line, then your description. Edit it if you like, as for a movie; that exact text goes to Square and the calendar.
+6. Choose **Create Item in Square**.
 
 ## Ticket types and prices
 

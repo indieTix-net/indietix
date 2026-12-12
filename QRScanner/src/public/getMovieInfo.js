@@ -127,12 +127,17 @@ document.addEventListener('DOMContentLoaded', function() {
     removeCustomPosterBtn.addEventListener('click', removeCustomPoster);
     
     // Update copy formats when editable fields change
-    const editableFields = ['edit-title', 'edit-year', 'edit-rated', 'edit-runtime', 'edit-plot'];
+    const editableFields = ['edit-title', 'edit-year', 'edit-rated', 'edit-runtime', 'edit-genre', 'edit-director', 'edit-actors', 'edit-plot'];
     editableFields.forEach(fieldId => {
         const field = document.getElementById(fieldId);
         if (field) {
             field.addEventListener('input', updateCopyFormats);
         }
+    });
+    document.getElementById('format-description').addEventListener('input', () => setDescriptionEdited(true));
+    document.getElementById('rebuild-description').addEventListener('click', () => {
+        setDescriptionEdited(false);
+        updateCopyFormats();
     });
     
     // Back to results button
@@ -252,18 +257,40 @@ function displaySearchResults(movies) {
 let customPosterFile = null;
 let customPosterUrl = null; // Will be set after S3 upload
 
+// ---- EDITABLE FINAL TEXT ----
+// The description box shows exactly what Square and the calendar get, built
+// by the server's rules (buildItemDescription in app.mjs). Once staff type in
+// it, field changes no longer overwrite it until "Rebuild" is clicked.
+let descriptionEdited = false;
+
+function buildMovieDescription() {
+    const value = (id) => document.getElementById(id).value.trim();
+    let text = '';
+    if (value('edit-rated')) text += `Rating: ${value('edit-rated')}\n`;
+    if (value('edit-genre')) text += `Genre: ${value('edit-genre')}\n`;
+    if (value('edit-runtime')) text += `Runtime: ${value('edit-runtime')}\n`;
+    if (value('edit-plot')) text += `\n${value('edit-plot')}\n`;
+    if (value('edit-director')) text += `\nDirector: ${value('edit-director')}`;
+    if (value('edit-actors')) text += `\nCast: ${value('edit-actors')}`;
+    return text.trim();
+}
+
+function setDescriptionEdited(edited) {
+    descriptionEdited = edited;
+    document.getElementById('rebuild-description').style.display = edited ? 'inline-block' : 'none';
+}
+
 // Update copy formats based on current editable field values
 function updateCopyFormats() {
     const title = document.getElementById('edit-title').value;
     const year = document.getElementById('edit-year').value;
-    const rated = document.getElementById('edit-rated').value;
-    const runtime = document.getElementById('edit-runtime').value;
-    const plot = document.getElementById('edit-plot').value;
     
     document.getElementById('format-title').value = `${title} (${year})`;
-    document.getElementById('format-description').value = 
-        `${title} (${year})\nRated: ${rated} | Runtime: ${runtime}\n\n${plot}`;
+    if (!descriptionEdited) {
+        document.getElementById('format-description').value = buildMovieDescription();
+    }
 }
+// ---- END EDITABLE FINAL TEXT ----
 
 // Handle custom poster file selection
 function handleCustomPosterUpload(event) {
@@ -481,7 +508,8 @@ function displayMovieDetails(movie) {
     // Reset custom poster upload state
     resetCustomPosterUpload();
     
-    // Copy formats - will be updated when values change
+    // Copy formats - will be updated when values change (a new movie starts unedited)
+    setDescriptionEdited(false);
     updateCopyFormats();
     
     // Reset showtimes for new movie
@@ -543,6 +571,13 @@ async function createSquareItem() {
     }
     
     document.getElementById('showtime-warning').style.display = 'none';
+    
+    const finalText = document.getElementById('format-description');
+    if (!finalText.value.trim()) {
+        UIDialogs.fieldError(finalText, 'Add a description, or click "Rebuild from the details above".');
+        setDescriptionEdited(true);
+        return;
+    }
     
     const createBtn = document.getElementById('create-square-item');
     const btnText = createBtn.querySelector('.btn-text');
@@ -633,6 +668,8 @@ async function createSquareItem() {
             imdbID: currentMovieData.imdbID,
             title: `${title} (${year})`,
             description: document.getElementById('format-description').value,
+            // EDITABLE FINAL TEXT: what Square and the calendar get
+            itemDescription: document.getElementById('format-description').value.trim(),
             year: year,
             rated: rated,
             runtime: runtime,
