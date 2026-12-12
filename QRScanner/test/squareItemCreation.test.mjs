@@ -462,3 +462,50 @@ test('create without its data object (movieData / eventData) is a 400, not a cra
   assert.equal((await ctx.request('POST', '/api/square/create-movie-item', { token: ctx.clientToken, body: { eventData: {} } })).status, 400);
   assert.equal((await ctx.request('POST', '/api/square/create-event-item', { token: ctx.clientToken, body: {} })).status, 400);
 });
+
+// ---- EDITABLE ITEM TEXT ----
+// Add Movie / Add Event send the final description box as itemDescription.
+
+test('create-movie-item: itemDescription is the Square item description (cleaned)', async () => {
+  const created = recordCatalogCreates();
+  const text = '  A hand-edited blurb.\r\n\r\nRating: PG\r\nDirector: Someone  ';
+  const { status } = await ctx.request('POST', '/api/square/create-movie-item', { token: ctx.clientToken, body: movieBody({ itemDescription: text, rated: 'R', genre: 'Drama', plot: 'OMDb plot' }) });
+  assert.equal(status, 200);
+  const expected = 'A hand-edited blurb.\n\nRating: PG\nDirector: Someone';
+  assert.equal(created.find(o => o.type === 'ITEM').item_data.description, expected);
+});
+
+test('create-movie-item: a blank itemDescription falls back to the built text', async () => {
+  const created = recordCatalogCreates();
+  const { status } = await ctx.request('POST', '/api/square/create-movie-item', { token: ctx.clientToken, body: movieBody({ itemDescription: '   ', rated: 'R', plot: 'OMDb plot' }) });
+  assert.equal(status, 200);
+  assert.equal(created.find(o => o.type === 'ITEM').item_data.description, 'Rating: R\n\nOMDb plot');
+});
+
+test('create-event-item: the built text includes the performer', async () => {
+  squareHandlers.listCatalogCategories = async () => ({ ok: true, status: 200, json: async () => ({ objects: [{ id: 'MOCK_CAT_EVENTS', category_data: { name: 'Events' } }] }) });
+  const created = recordCatalogCreates();
+  const { status } = await ctx.request('POST', '/api/square/create-event-item', { token: ctx.clientToken, body: eventBody({ performer: 'The Band' }) });
+  assert.equal(status, 200);
+  assert.equal(created.find(o => o.type === 'ITEM').item_data.description, 'Performer: The Band\n\nA test event');
+});
+
+test('create-event-item: an itemDescription that is too long or not text is refused before Square', async () => {
+  const created = recordCatalogCreates();
+  const long = await ctx.request('POST', '/api/square/create-event-item', { token: ctx.clientToken, body: eventBody({ itemDescription: 'x'.repeat(4097) }) });
+  assert.equal(long.status, 400);
+  assert.match(long.json.error, /too long for Square/);
+  const notText = await ctx.request('POST', '/api/square/create-event-item', { token: ctx.clientToken, body: eventBody({ itemDescription: { a: 1 } }) });
+  assert.equal(notText.status, 400);
+  assert.equal(created.length, 0);
+});
+
+test('calendar text: an itemDescription replaces the built details, keeping link, room, extras and poster', async () => {
+  const { buildEventDescription } = await import('../src/app.mjs');
+  const showtime = { location: 'Main Theater', descriptors: ['Open Caption'] };
+  const custom = buildEventDescription({ title: 'Film', rated: 'R', director: 'D', itemDescription: 'My own words.' }, showtime, 'https://shop/x', 'https://img/p.jpg');
+  assert.match(custom, /Get Tickets[\s\S]*My own words\.\n\nLocation: Main Theater\nOpen Caption\n\nPoster: https:\/\/img\/p\.jpg$/);
+  assert.doesNotMatch(custom, /Rating: R|Director: D/);
+  const built = buildEventDescription({ title: 'Film', rated: 'R', director: 'D' }, showtime, null, null);
+  assert.match(built, /Rating: R[\s\S]*Director: D/);
+});

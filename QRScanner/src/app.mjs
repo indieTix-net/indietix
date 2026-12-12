@@ -6124,6 +6124,9 @@ async function createTicketItem(req, res, kind) {
     // Events never get a "Genre:" line in their Square or calendar text
     // (user, 2026-12-09); movies keep OMDb's genre.
     if (kind === 'event') { const { genre, ...rest } = data; data = rest; }
+    // EDITABLE ITEM TEXT: the page's final description box, checked before anything is made.
+    const itemTextProblem = itemDescriptionProblem(data.itemDescription);
+    if (itemTextProblem) return res.status(400).json({ error: itemTextProblem });
     // Square idempotency keys / temporary ids: the IMDb id for a movie, else the title.
     const idempotencyBase = data.imdbID || String(data.title || kind).replace(/[^A-Za-z0-9]+/g, '-').slice(0, 60);
     
@@ -6221,7 +6224,7 @@ async function createTicketItem(req, res, kind) {
       imdbID: data.imdbID,
       // The text the Square item gets (with a movie's rating, genre, cast), so
       // the nightly drift check compares like with like.
-      description: buildItemDescription(data),
+      description: itemDescriptionFor(data),
       posterUrl: data.posterUrl,
       createdBy: req.user.username,
       ticketTypes: ticketSettings.ticketTypes,
@@ -6360,7 +6363,7 @@ async function createTicketItem(req, res, kind) {
       id: `#${kind}_item`,
       item_data: {        
         name: data.title,
-        description: buildItemDescription(data),
+        description: itemDescriptionFor(data),
         product_type: 'REGULAR',
         skip_modifier_screen: false,
         available_online: true,
@@ -7272,6 +7275,7 @@ async function createCalendarEvents(movieData, showtimes, calendarId, squareItem
 // fields aren't present (movies from OMDB vs. free-form events).
 function buildItemDescription(data) {
   let description = '';
+  if (data.performer) description += `Performer: ${data.performer}\n`;
   if (data.rated) description += `Rating: ${data.rated}\n`;
   if (data.genre) description += `Genre: ${data.genre}\n`;
   if (data.runtime) description += `Runtime: ${data.runtime}\n`;
@@ -7286,7 +7290,34 @@ function buildItemDescription(data) {
 }
 // ---- end MARKETING ENGINE: richer Square item description ----
 
-function buildEventDescription(movieData, showtime, squareItemUrl, posterUrl) {
+// ---- EDITABLE ITEM TEXT ----
+// Add Movie / Add Event show the final description (built from the fields
+// above it by the same rules as buildItemDescription) in an editable box and
+// send it as `itemDescription`. That text, when given, is the Square item's
+// description, IndieTix's Event.Description and the body of every calendar
+// event (which still adds its own ticket link, location, extras and poster).
+// Missing or blank = built from the fields, as before.
+const ITEM_DESCRIPTION_MAX = 4096; // Square's limit for item_data.description
+
+function cleanItemDescription(value) {
+  return typeof value === 'string' ? value.replace(/\r\n?/g, '\n').trim() : '';
+}
+
+function itemDescriptionProblem(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') return 'The description must be text.';
+  if (cleanItemDescription(value).length > ITEM_DESCRIPTION_MAX) {
+    return `The description is too long for Square (${ITEM_DESCRIPTION_MAX} characters at most).`;
+  }
+  return null;
+}
+
+function itemDescriptionFor(data) {
+  return cleanItemDescription(data.itemDescription) || buildItemDescription(data);
+}
+// ---- END EDITABLE ITEM TEXT ----
+
+export function buildEventDescription(movieData, showtime, squareItemUrl, posterUrl) {
   let description = '';
 
   if (squareItemUrl) {
@@ -7298,6 +7329,17 @@ function buildEventDescription(movieData, showtime, squareItemUrl, posterUrl) {
         target=_blank
       [/button]
     `;
+  }
+
+  // EDITABLE ITEM TEXT: the staff's own text replaces the built details.
+  const customText = cleanItemDescription(movieData.itemDescription);
+  if (customText) {
+    description += `${customText}\n\nLocation: ${showtime.location}`;
+    if (showtime.descriptors && showtime.descriptors.length > 0) {
+      description += `\n${showtime.descriptors.join(' • ')}`;
+    }
+    if (posterUrl) description += `\n\nPoster: ${posterUrl}`;
+    return description.trim();
   }
 
   description += `${movieData.title} 

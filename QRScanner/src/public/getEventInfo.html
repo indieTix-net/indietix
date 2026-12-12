@@ -148,9 +148,9 @@
                     </div>
                     
                     <div class="copy-section">
-                        <h4>Quick Copy Formats</h4>
+                        <h4>Final Text</h4>
                         <div class="copy-format">
-                            <label>Calendar Event Title:</label>
+                            <label>Title (Square item and calendar):</label>
                             <div class="copy-box">
                                 <input type="text" id="format-title" class="form-control" readonly>
                                 <button class="btn btn-success btn-sm" data-copy="format-title">Copy</button>
@@ -158,11 +158,13 @@
                         </div>
                         
                         <div class="copy-format">
-                            <label>Event Description:</label>
+                            <label for="format-description">Description for Square and Google Calendar:</label>
+                            <p class="text-muted small mb-1" id="format-description-hint">Built from the details above. Edit it here if you like; this exact text goes on the Square item and in each calendar event (which also gets the ticket link, room and poster).</p>
                             <div class="copy-box">
-                                <textarea id="format-description" class="form-control" readonly rows="6"></textarea>
+                                <textarea id="format-description" class="form-control" rows="10" maxlength="4096"></textarea>
                                 <button class="btn btn-success btn-sm" data-copy="format-description">Copy</button>
                             </div>
+                            <button type="button" id="rebuild-description" class="btn btn-link btn-sm p-0 mt-1" style="display: none;">Rebuild from the details above (drops your edits)</button>
                         </div>
                         
                         <div class="copy-format square-section">

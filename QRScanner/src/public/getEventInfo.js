@@ -228,23 +228,36 @@ async function handleEventFormSubmit(event) {
     console.log('Event data prepared:', currentEventData);
 }
 
+// ---- EDITABLE FINAL TEXT ----
+// The description box shows exactly what Square and the calendar get, built
+// by the server's rules (buildItemDescription in app.mjs). Once staff type in
+// it, going back to the form no longer overwrites it until "Rebuild".
+let descriptionEdited = false;
+
+function buildEventItemDescription(eventData) {
+    let text = '';
+    if (eventData.performer) text += `Performer: ${eventData.performer}\n`;
+    if (eventData.description) text += `\n${eventData.description}\n`;
+    return text.trim();
+}
+
+function setDescriptionEdited(edited) {
+    descriptionEdited = edited;
+    document.getElementById('rebuild-description').style.display = edited ? 'inline-block' : 'none';
+}
+
 // Update copy formats
 function updateCopyFormats() {
     if (!currentEventData) return;
     
-    // Calendar event title format
-    const titleFormat = `${currentEventData.title}${currentEventData.performer ? ` - ${currentEventData.performer}` : ''}`;
-    document.getElementById('format-title').value = titleFormat;
+    // The Square item and every calendar event are named with the title alone.
+    document.getElementById('format-title').value = currentEventData.title;
     
-    // Event description format
-    let descriptionFormat = `${currentEventData.title}\n`;
-    if (currentEventData.performer) {
-        descriptionFormat += `Performer: ${currentEventData.performer}\n`;
+    if (!descriptionEdited) {
+        document.getElementById('format-description').value = buildEventItemDescription(currentEventData);
     }
-    descriptionFormat += `\n${currentEventData.description}`;
-    
-    document.getElementById('format-description').value = descriptionFormat;
 }
+// ---- END EDITABLE FINAL TEXT ----
 
 // Create event item in Square
 async function createSquareItem() {
@@ -255,6 +268,13 @@ async function createSquareItem() {
     
     if (showtimes.length === 0) {
         UIDialogs.fieldError(document.getElementById('showtime-date'), 'Add at least one showtime before creating the item in Square.');
+        return;
+    }
+    
+    const finalText = document.getElementById('format-description');
+    if (!finalText.value.trim()) {
+        UIDialogs.fieldError(finalText, 'Add a description, or click "Rebuild from the details above".');
+        setDescriptionEdited(true);
         return;
     }
     
@@ -273,6 +293,8 @@ async function createSquareItem() {
             title: currentEventData.title,
             performer: currentEventData.performer,
             description: currentEventData.description,
+            // EDITABLE FINAL TEXT: what Square and the calendar get
+            itemDescription: document.getElementById('format-description').value.trim(),
             posterUrl: currentEventData.posterUrl,
             showtimes: showtimes.map(st => st.formatted),
             showtimeSeats: showtimes.map(st => ({ capacity: st.capacity, heldSeats: st.heldSeats })),
@@ -337,6 +359,9 @@ function resetForm() {
     currentEventData = null;
     showtimes = [];
     customPosterFile = null;
+    // EDITABLE FINAL TEXT: the next event starts from its own fields
+    setDescriptionEdited(false);
+    document.getElementById('format-description').value = '';
     customPosterUrl = null;
     
     // Reset form inputs
@@ -456,6 +481,13 @@ document.addEventListener('DOMContentLoaded', function() {
             const targetId = this.getAttribute('data-copy');
             copyToClipboard(targetId);
         });
+    });
+    
+    // EDITABLE FINAL TEXT
+    document.getElementById('format-description').addEventListener('input', () => setDescriptionEdited(true));
+    document.getElementById('rebuild-description').addEventListener('click', () => {
+        setDescriptionEdited(false);
+        updateCopyFormats();
     });
     
     console.log('Event Info page initialized');
