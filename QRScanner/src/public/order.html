@@ -294,6 +294,13 @@
                         <input type="number" class="form-control" id="refund-modal-amount-input" step="0.01" min="0.01" required>
                     </div>
                     <small class="form-text text-muted">Order total: <span id="refund-modal-order-total"></span> — the refund amount cannot exceed this.</small>
+                    <div id="refund-modal-fee-row" class="mt-2 d-none">
+                        <small class="form-text text-muted d-block">Includes <span id="refund-modal-fee-names"></span>: <span id="refund-modal-fee-amount"></span>. Fees aren't refunded unless you choose to.</small>
+                        <div class="form-check mt-1">
+                            <input class="form-check-input" type="checkbox" id="refund-modal-include-fees">
+                            <label class="form-check-label" for="refund-modal-include-fees">Also refund the fee</label>
+                        </div>
+                    </div>
                 </div>
 
                 <div class="mb-3">

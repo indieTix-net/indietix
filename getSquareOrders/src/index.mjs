@@ -1210,6 +1210,21 @@ async function isFromSquare(signature, body, sigKey, notURL) {
     });
 }
 
+// ---- TICKET PRICE WITHOUT FEES ----
+// A ticket's saved price (ProductPrice, which the box-office reports use) is
+// what the buyer paid for the ticket itself: the line's total after
+// discounts, without any service charge Square spread onto the line (an
+// "Online Fee" is APPORTIONED onto each line item's total_money and
+// total_service_charge_money). Before 2026-12-14 the fee was included, so a
+// $12.50 ticket with a 10% online fee was saved as $13.75.
+export function ticketUnitPrice(item) {
+  const quantity = parseInt(item.quantity, 10) || 1;
+  if (!item.total_money) return (item.base_price_money?.amount || 0) / 100;
+  const fees = item.total_service_charge_money?.amount || 0;
+  return Math.max(0, item.total_money.amount - fees) / 100 / quantity;
+}
+// ---- END TICKET PRICE WITHOUT FEES ----
+
 export const handler = async (event) => {
   // Log the incoming SQS event
   console.log('Received SQS event:', JSON.stringify(event));
@@ -1675,7 +1690,7 @@ console.log('customerId:', customerId);
           itemId: item.catalog_object_id,
           itemName: item.name,
           variationName: item.variation_name,
-          itemPrice: item.total_money ? (item.total_money.amount / 100) / parseInt(item.quantity, 10) : item.base_price_money.amount / 100,
+          itemPrice: ticketUnitPrice(item), // TICKET PRICE WITHOUT FEES
           itemType: item.reportingCategories, // This will be replaced by EventType custom attribute
           itemLocation: item.location_id,
           itemModifierValues: itemModifiersString,
