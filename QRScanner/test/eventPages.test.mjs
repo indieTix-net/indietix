@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildEventPages, isoWithOffset, postalAddress, plainText, slugify, jsonLd, showingEventData, KEEP_PAST_DAYS
+  buildEventPages, isoWithOffset, postalAddress, plainText, slugify, jsonLd, showingEventData, KEEP_PAST_DAYS, sitemapXml, robotsTxt
 } from '../src/utils/event-pages.mjs';
 
 // A made-up venue (not any real one).
@@ -84,7 +84,8 @@ test('builds a list page, a show page, one page per showing and a sitemap', () =
     'events/sitemap.xml',
     'events/the-night-train-1931/2026-12-05-1900.html',
     'events/the-night-train-1931/2026-12-06-1430.html',
-    'events/the-night-train-1931/index.html'
+    'events/the-night-train-1931/index.html',
+    'robots.txt'
   ]);
   assert.equal(showingPages, 2);
 });
@@ -168,7 +169,7 @@ test(`past showings keep a page for ${KEEP_PAST_DAYS} days, off the list and sit
 test('an event with nothing left gets no pages; the list says nothing is scheduled', () => {
   const event = movie({ showings: [{ id: 1, startsAt: '2026-10-01 19:00:00', status: 'on_sale' }] });
   const { files } = buildEventPages({ venue: VENUE, events: [event], now: NOW });
-  assert.deepEqual(Object.keys(files).sort(), ['events/index.html', 'events/sitemap.xml']);
+  assert.deepEqual(Object.keys(files).sort(), ['events/index.html', 'events/sitemap.xml', 'robots.txt']);
   assert.match(files['events/index.html'], /Nothing scheduled/);
 });
 
@@ -226,4 +227,19 @@ test('free shows say Free and price 0.00', () => {
   const html = files['events/the-night-train-1931/2026-12-05-1900.html'];
   assert.match(html, /Regular Free/);
   assert.equal(ldBlocks(html)[0].offers.price, '0.00');
+});
+
+// ---- SITEMAP DATES + ROBOTS ----
+test('sitemap entries carry their page path; sitemapXml adds lastmod when given', () => {
+  const { files, sitemapEntries } = buildEventPages({ venue: VENUE, events: [movie()], now: NOW });
+  for (const e of sitemapEntries) assert.ok(e.path in files, `${e.path} is a built page`);
+  assert.equal(sitemapEntries[0].path, 'events/index.html');
+  assert.doesNotMatch(files['events/sitemap.xml'], /lastmod/, 'the builder alone has no dates');
+  const xml = sitemapXml([{ loc: 'https://x.example/events/', lastmod: '2026-12-14T10:00:00Z' }, { loc: 'https://x.example/events/a&b/' }]);
+  assert.match(xml, /<url><loc>https:\/\/x\.example\/events\/<\/loc><lastmod>2026-12-14T10:00:00Z<\/lastmod><\/url>/);
+  assert.match(xml, /<url><loc>https:\/\/x\.example\/events\/a&amp;b\/<\/loc><\/url>/);
+});
+
+test('robots.txt allows everything and names the venue sitemap', () => {
+  assert.equal(robotsTxt('https://marquee.indietix.net/'), 'User-agent: *\nAllow: /\n\nSitemap: https://marquee.indietix.net/events/sitemap.xml\n');
 });

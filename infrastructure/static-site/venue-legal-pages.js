@@ -5,10 +5,12 @@
 // so a venue's 10DLC campaign can register its own plain URLs. /events/...
 // serves the venue's public event pages from venue-sites/<name>/events/
 // (QRScanner's PUBLIC EVENT PAGES); an address ending in / gets index.html.
+// /robots.txt serves venue-sites/<name>/robots.txt (written with the event
+// pages; names the venue's sitemap).
 // Every other host passes through untouched, including the distribution's
 // own *.cloudfront.net address (Liberty Hall's campaign registers its pages
-// there). Attach it only to the /privacy.html, /terms.html, /events and
-// /events/* cache behaviors. Replace the domain below with the deployment's
+// there). Attach it only to the /privacy.html, /terms.html, /robots.txt,
+// /events and /events/* cache behaviors. Replace the domain below with the deployment's
 // VENUE_SITE_DOMAIN when creating the function.
 var VENUE_SITE_DOMAIN = '.indietix.net';
 var NAME = /^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$/;
@@ -18,7 +20,7 @@ var EVENTS_PATH = /^\/events(\/[a-z0-9][a-z0-9.-]*)*\/?$/;
 function handler(event) {
   var request = event.request;
   var uri = request.uri;
-  var legal = uri === '/privacy.html' || uri === '/terms.html';
+  var legal = uri === '/privacy.html' || uri === '/terms.html' || uri === '/robots.txt';
   var events = uri === '/events' || uri.indexOf('/events/') === 0;
   if (!legal && !events) return request;
   var host = request.headers.host ? request.headers.host.value.toLowerCase() : '';

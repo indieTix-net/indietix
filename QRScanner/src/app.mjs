@@ -25,7 +25,7 @@ import { initializeModelForClient as initializeUserModel } from './models/user.m
 import { encryptPasswordResetToken, decryptPasswordResetToken, isPasswordResetTokenValid, sealToken, openToken } from './utils/crypto-utils.mjs';
 import { buildDataFilterWhereClause, normalizeEventType, eventExactPattern, eventContainsPattern } from './utils/data-filter-utils.mjs';
 import { LEGAL_PAGES, renderLegalPage } from './utils/legal.mjs';
-import { buildEventPages, EVENT_PAGES_FOLDER } from './utils/event-pages.mjs';
+import { buildEventPages, EVENT_PAGES_FOLDER, ROBOTS_FILE, SITEMAP_FILE, sitemapXml } from './utils/event-pages.mjs';
 import { boxOfficeFileNames, buildRtsCsv, buildEborXml } from './utils/box-office-files.mjs';
 import { buildZip } from './utils/zip.mjs';
 import { listSquareSubscriptionPlans, syncSquareMemberships } from './utils/membership-sync.mjs';
@@ -3512,28 +3512,47 @@ const sha1 = (text) => crypto.createHash('sha1').update(text).digest('hex');
 async function readEventPagesManifest(name) {
   try {
     const object = await s3.getObject({ Bucket: staticSiteBucket(), Key: eventPagesManifestKey(name) }).promise();
-    return JSON.parse(object.Body.toString('utf8')).files || {};
+    const manifest = JSON.parse(object.Body.toString('utf8'));
+    return { files: manifest.files || {}, modified: manifest.modified || {} };
   } catch (error) {
-    if (error.code === 'NoSuchKey' || error.code === 'NotFound') return {};
+    if (error.code === 'NoSuchKey' || error.code === 'NotFound') return { files: {}, modified: {} };
     throw error;
   }
 }
 
 // Writes `files` ({path: body}, relative to events/'s parent) and deletes
 // anything the last publish wrote that isn't in it. Returns counts.
-async function syncEventPageFiles(name, files) {
+// SITEMAP DATES: the manifest also keeps when each page's content last
+// changed (`modified`); with `sitemapEntries` the sitemap is rewritten with
+// those dates as <lastmod>, so Google can tell which pages changed.
+const isEventPagesFile = (path) => path.startsWith(EVENT_PAGES_FOLDER) || path === ROBOTS_FILE;
+
+async function syncEventPageFiles(name, inputFiles, sitemapEntries = []) {
   const Bucket = staticSiteBucket();
   const folder = venueSiteFolder(name);
-  const previous = await readEventPagesManifest(name);
+  const manifest = await readEventPagesManifest(name);
+  const previous = manifest.files;
+  const files = { ...inputFiles };
+  const now = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const modified = {};
+  for (const [path, content] of Object.entries(files)) {
+    if (path === SITEMAP_FILE) continue;
+    const same = previous[path] === sha1(content) && manifest.modified[path];
+    modified[path] = same ? manifest.modified[path] : now;
+  }
+  if (sitemapEntries.length && files[SITEMAP_FILE] !== undefined) {
+    files[SITEMAP_FILE] = sitemapXml(sitemapEntries.map((e) => ({ loc: e.loc, lastmod: modified[e.path] })));
+  }
   const hashes = Object.fromEntries(Object.entries(files).map(([path, body]) => [path, sha1(body)]));
   const changed = Object.keys(files).filter((path) => previous[path] !== hashes[path]);
-  const removed = Object.keys(previous).filter((path) => !(path in files) && path.startsWith(EVENT_PAGES_FOLDER));
+  const removed = Object.keys(previous).filter((path) => !(path in files) && isEventPagesFile(path));
   for (let i = 0; i < changed.length; i += 10) {
     await Promise.all(changed.slice(i, i + 10).map((path) => s3.putObject({
       Bucket,
       Key: `${folder}${path}`,
       Body: files[path],
-      ContentType: path.endsWith('.xml') ? 'application/xml; charset=utf-8' : 'text/html; charset=utf-8',
+      ContentType: path.endsWith('.xml') ? 'application/xml; charset=utf-8'
+        : path.endsWith('.txt') ? 'text/plain; charset=utf-8' : 'text/html; charset=utf-8',
       CacheControl: 'public, max-age=300'
     }).promise()));
   }
@@ -3544,7 +3563,7 @@ async function syncEventPageFiles(name, files) {
     await s3.deleteObject({ Bucket, Key: eventPagesManifestKey(name) }).promise().catch(() => {});
   } else if (changed.length || removed.length) {
     await s3.putObject({
-      Bucket, Key: eventPagesManifestKey(name), Body: JSON.stringify({ files: hashes }),
+      Bucket, Key: eventPagesManifestKey(name), Body: JSON.stringify({ files: hashes, modified }),
       ContentType: 'application/json', CacheControl: 'no-store'
     }).promise();
   }
@@ -3614,8 +3633,8 @@ async function refreshEventPages(clientId, { pool, config } = {}) {
       return { skipped: 'turned off', ...result };
     }
     const events = (await loadPublicEvents(pool)).map((e) => ({ ...e, ticketUrl: eventTicketUrl(config, e) }));
-    const { files, showingPages } = buildEventPages({ venue: eventPagesVenue(name, config), events, now: Date.now() });
-    const result = await syncEventPageFiles(name, files);
+    const { files, showingPages, sitemapEntries } = buildEventPages({ venue: eventPagesVenue(name, config), events, now: Date.now() });
+    const result = await syncEventPageFiles(name, files, sitemapEntries);
     if (result.written || result.deleted) {
       console.log(`Event pages for ${clientId} (${name}): ${showingPages} showing pages, ${result.written} written, ${result.deleted} deleted`);
     }

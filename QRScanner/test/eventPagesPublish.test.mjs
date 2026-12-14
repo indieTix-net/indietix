@@ -118,10 +118,53 @@ test('public-listing: needs true/false and the edit permission', async () => {
   assert.equal(res.status, 403);
 });
 
+// ---- SITEMAP DATES + ROBOTS ----
+const lastmods = () => Object.fromEntries([...body('events/sitemap.xml').matchAll(/<loc>([^<]+)<\/loc><lastmod>([^<]+)<\/lastmod>/g)].map((m) => [m[1].replace('https://testvenue.indietix.net/', ''), m[2]]));
+
+test('robots.txt names the sitemap and every sitemap entry has a last-changed date', async () => {
+  const robots = store.get(`${SITE}robots.txt`);
+  assert.ok(robots, 'robots.txt is written next to events/');
+  assert.match(robots.ContentType, /^text\/plain/);
+  assert.equal(robots.Body, 'User-agent: *\nAllow: /\n\nSitemap: https://testvenue.indietix.net/events/sitemap.xml\n');
+  const dates = lastmods();
+  assert.deepEqual(Object.keys(dates).sort(), [
+    'events/', 'events/pages-test-movie/', 'events/pages-test-movie/2030-06-07-1900.html', 'events/pages-test-movie/2030-06-08-2130.html'
+  ]);
+  for (const d of Object.values(dates)) assert.match(d, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  const manifest = JSON.parse(body('events/manifest.json'));
+  assert.ok(manifest.modified['robots.txt'] && manifest.modified['events/index.html']);
+});
+
+test('only pages whose content changed get a new date', async () => {
+  const OLD = '2020-01-01T00:00:00Z';
+  const manifest = JSON.parse(body('events/manifest.json'));
+  for (const path of Object.keys(manifest.modified)) manifest.modified[path] = OLD;
+  store.set(`${SITE}events/manifest.json`, { Key: `${SITE}events/manifest.json`, Body: JSON.stringify(manifest) });
+
+  // Sell out the first showing: its page changes, the second showing's doesn't.
+  const [first] = (await ctx.pgClient.query(`SELECT "ID" FROM "Showing" ORDER BY "StartsAt"`)).rows;
+  await ctx.pgClient.query(`UPDATE "Showing" SET "Capacity" = 1, "HeldSeats" = 0 WHERE "ID" = $1`, [first.ID]);
+  await ctx.pgClient.query(
+    `INSERT INTO "QRCodeProduct" ("QRCode", "ExpirationDate", "ProductDate", "ProductName", "ProductLocation", "ProductType", "ProductDetails", "ProductID", "ProductMetadata", "Status", "ShowingID")
+     VALUES ('QR-dates-1', '2030-09-01', '2030-06-07 19:00:00', 'Pages Test Movie', 'LOC123', 'Movie', 'x', 'MOCK_VAR_1', '{}', 'valid', $1)`, [first.ID]);
+  await listPublicly(true);
+
+  const dates = lastmods();
+  assert.notEqual(dates['events/pages-test-movie/2030-06-07-1900.html'], OLD, 'the sold-out showing changed');
+  assert.equal(dates['events/pages-test-movie/2030-06-08-2130.html'], OLD, 'the other showing did not');
+  assert.equal(JSON.parse(body('events/manifest.json')).modified['robots.txt'], OLD);
+
+  // Nothing changed since: nothing is written, dates stay.
+  puts.length = 0;
+  await listPublicly(true);
+  assert.deepEqual(puts, []);
+});
+
 test('turning the setting off in Client Settings removes every page', async () => {
   const { status } = await ctx.request('PUT', '/api/client', { token: ctx.clientToken, body: { contactName: 'Test Contact', clientEmail: 'contact@example.com', configuration: { PUBLIC_EVENT_PAGES: 'false' } } });
   assert.equal(status, 200);
   assert.deepEqual(pagePaths(), []);
+  assert.ok(!store.has(`${SITE}robots.txt`), 'robots.txt goes with them');
   assert.ok(store.has(`${SITE}site.json`), 'the web address itself is untouched');
 });
 
