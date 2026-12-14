@@ -49,7 +49,7 @@ Each venue can pick its own address, like yourvenue.indietix.net, under **Square
 
 Under **Square Payment Settings**, below your web address, tick **Public event pages** and choose **Save Changes** to list your upcoming shows at yourvenue.indietix.net/events/. Each show gets its own page, and each showtime gets a page with the details Google uses to show events in search: date and time, your address, prices, sold out or cancelled, and a **Buy tickets** link to the show in your Square Online store (the **E-Commerce Site URL** setting; set it to your store's address first, or the pages have no Buy tickets link). Pages update when you add a movie or event, change showtimes or seats, or a showing sells out, and again every night. Past showings drop off a week after the show.
 
-To keep one show off the public pages, open it on the **Showtimes** page and tick **Don't list publicly**. To have Google find the pages sooner, add yourvenue.indietix.net/events/sitemap.xml in Google Search Console.
+To keep one show off the public pages, open it on the **Showtimes** page and tick **Don't list publicly**. To have Google find the pages sooner, add yourvenue.indietix.net/events/sitemap.xml in Google Search Console. The sitemap gives each page the date it last changed, and yourvenue.indietix.net/robots.txt points search engines to it, so Google can tell which pages to look at again.
 
 ## API keys
 

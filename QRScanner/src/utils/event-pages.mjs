@@ -360,19 +360,40 @@ ${items ? `<ul class="list">\n${items}\n</ul>` : '<p class="muted">Nothing sched
   });
 }
 
-function sitemap(urls) {
-  const entries = urls.map(u => `  <url><loc>${escapeHtml(u)}</loc></url>`).join('\n');
+// ---- SITEMAP DATES + ROBOTS ----
+// sitemapXml([{ loc, lastmod? }]): lastmod (an ISO date-time) is when that
+// page's content last changed; the publisher (app.mjs syncEventPageFiles)
+// fills it in from its manifest, so Google can recrawl only what changed.
+// Without it the entry is just <loc>.
+export const ROBOTS_FILE = 'robots.txt';
+export const SITEMAP_FILE = `${EVENT_PAGES_FOLDER}sitemap.xml`;
+
+export function sitemapXml(entries) {
+  const lines = entries.map(e => e.lastmod
+    ? `  <url><loc>${escapeHtml(e.loc)}</loc><lastmod>${escapeHtml(e.lastmod)}</lastmod></url>`
+    : `  <url><loc>${escapeHtml(e.loc)}</loc></url>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${entries}
+${lines}
 </urlset>
 `;
 }
 
+// The venue address's /robots.txt (served from venue-sites/<name>/ by the
+// CloudFront Function): everything may be crawled, and here is the sitemap.
+export function robotsTxt(siteUrl) {
+  return `User-agent: *
+Allow: /
+
+Sitemap: ${siteUrl.replace(/\/+$/, '')}/${SITEMAP_FILE}
+`;
+}
+// ---- END SITEMAP DATES + ROBOTS ----
+
 /**
  * Every file of a venue's event pages.
  * @param {{ venue: Venue, events: PageEvent[], now: Date|number }} input
- * @returns {{ files: Record<string, string>, showingPages: number }}
+ * @returns {{ files: Record<string, string>, showingPages: number, sitemapEntries: {loc: string, path: string}[] }}
  */
 export function buildEventPages({ venue, events, now }) {
   const timeZone = venue.timeZone || DEFAULT_TIME_ZONE;
@@ -381,7 +402,7 @@ export function buildEventPages({ venue, events, now }) {
   const base = `${venue.siteUrl.replace(/\/+$/, '')}/${EVENT_PAGES_FOLDER}`;
   const files = {};
   const listed = [];
-  const sitemapUrls = [base];
+  const sitemapEntries = [{ loc: base, path: `${EVENT_PAGES_FOLDER}index.html` }];
   const usedSlugs = new Set();
   let showingPages = 0;
 
@@ -412,20 +433,21 @@ export function buildEventPages({ venue, events, now }) {
     for (const s of showings) {
       files[s.path] = showingPage(venue, event, s, eventUrl, s.url, s.startMs >= nowMs);
       showingPages++;
-      if (s.startMs >= nowMs) sitemapUrls.push(s.url);
+      if (s.startMs >= nowMs) sitemapEntries.push({ loc: s.url, path: s.path });
     }
     files[`${EVENT_PAGES_FOLDER}${slug}/index.html`] = eventPage(venue, event, upcoming, eventUrl);
 
     const listable = upcoming.filter(s => s.status !== 'cancelled');
     if (listable.length) {
       listed.push({ event, url: eventUrl, showings: listable, nextMs: listable[0].startMs });
-      sitemapUrls.push(eventUrl);
+      sitemapEntries.push({ loc: eventUrl, path: `${EVENT_PAGES_FOLDER}${slug}/index.html` });
     }
   }
 
   listed.sort((a, b) => a.nextMs - b.nextMs || a.event.title.localeCompare(b.event.title));
   files[`${EVENT_PAGES_FOLDER}index.html`] = listPage(venue, listed, base);
-  files[`${EVENT_PAGES_FOLDER}sitemap.xml`] = sitemap(sitemapUrls);
-  return { files, showingPages };
+  files[SITEMAP_FILE] = sitemapXml(sitemapEntries);
+  files[ROBOTS_FILE] = robotsTxt(venue.siteUrl);
+  return { files, showingPages, sitemapEntries };
 }
 // ---- END PUBLIC EVENT PAGES ----

@@ -25,6 +25,12 @@ test('event pages on a venue address come from its events folder, with index.htm
   assert.equal(uriFor('LibertyHall.IndieTix.net', '/events/sitemap.xml'), '/venue-sites/libertyhall/events/sitemap.xml');
 });
 
+test('robots.txt on a venue address comes from its folder; other hosts pass through', () => {
+  assert.equal(uriFor('libertyhall.indietix.net', '/robots.txt'), '/venue-sites/libertyhall/robots.txt');
+  assert.equal(uriFor('dyme6dznlnzgk.cloudfront.net', '/robots.txt'), '/robots.txt');
+  assert.equal(uriFor('libertyhall.indietix.net', '/events/robots.txt'), '/venue-sites/libertyhall/events/robots.txt');
+});
+
 test('/events redirects to /events/', () => {
   const res = run('libertyhall.indietix.net', '/events');
   assert.equal(res.statusCode, 301);
