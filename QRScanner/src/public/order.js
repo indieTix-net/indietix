@@ -113,6 +113,10 @@ const refundModalCustomerName = document.getElementById('refund-modal-customer-n
 const refundModalEmailAddress = document.getElementById('refund-modal-email-address');
 const refundModalOrderTotal = document.getElementById('refund-modal-order-total');
 const refundModalAmountInput = document.getElementById('refund-modal-amount-input');
+const refundModalFeeRow = document.getElementById('refund-modal-fee-row');
+const refundModalFeeNames = document.getElementById('refund-modal-fee-names');
+const refundModalFeeAmount = document.getElementById('refund-modal-fee-amount');
+const refundModalIncludeFees = document.getElementById('refund-modal-include-fees');
 const refundModalPaymentId = document.getElementById('refund-modal-payment-id');
 const refundModalTicketsList = document.getElementById('refund-modal-tickets-list');
 const refundProcessedBySelect = document.getElementById('refund-processed-by');
@@ -554,6 +558,32 @@ function extractAmount(orderMetaData) {
     }
 }
 
+// ---- REFUND WITHOUT FEES ----
+// Square service charges on the order (e.g. Square Online's "Online Fee").
+// The refund defaults to the order total minus these, so a cancelled
+// showing refunds the tickets but not the fee; staff can tick "Also refund
+// the fee" or type any amount up to the order total.
+function extractServiceCharges(orderMetaData) {
+    try {
+        const metadata = typeof orderMetaData === 'string' ? JSON.parse(orderMetaData) : orderMetaData;
+        const order = metadata && metadata.order;
+        if (!order) return { cents: 0, names: [] };
+        const charges = (order.service_charges || []).filter(c => (c.total_money?.amount || c.applied_money?.amount || 0) > 0);
+        const cents = order.total_service_charge_money?.amount
+            ?? charges.reduce((sum, c) => sum + (c.total_money?.amount || c.applied_money?.amount || 0), 0);
+        return { cents: Math.max(0, cents || 0), names: charges.map(c => c.name).filter(Boolean) };
+    } catch (error) {
+        console.error('Error extracting service charges:', error);
+        return { cents: 0, names: [] };
+    }
+}
+
+function refundDefaultCents(totalCents, feeCents, includeFees) {
+    if (includeFees || !feeCents || feeCents >= totalCents) return totalCents;
+    return totalCents - feeCents;
+}
+// ---- END REFUND WITHOUT FEES ----
+
 // Function to handle refund order clicks
 function handleRefundOrderClick(orderId, orderID, customerName, emailAddress, orderMetaData) {
     // Extract payment_id from OrderMetaData
@@ -579,8 +609,18 @@ function handleRefundOrderClick(orderId, orderID, customerName, emailAddress, or
     refundModalOrderTotal.textContent = formatAmount(amount);
     refundModalPaymentId.textContent = paymentId;
 
-    // Default the refund amount to the full order total; staff can lower it
-    refundModalAmountInput.value = (amount / 100).toFixed(2);
+    // Default the refund amount to the order total minus any service
+    // charges (online fee); staff can add the fee back or change the amount
+    const fees = extractServiceCharges(orderMetaData);
+    const feeCents = fees.cents < amount ? fees.cents : 0;
+    refundModalFeeRow.classList.toggle('d-none', !feeCents);
+    refundModalFeeNames.textContent = fees.names.length ? fees.names.join(', ') : 'a service charge';
+    refundModalFeeAmount.textContent = formatAmount(feeCents);
+    refundModalIncludeFees.checked = false;
+    refundModalIncludeFees.onchange = () => {
+        refundModalAmountInput.value = (refundDefaultCents(amount, feeCents, refundModalIncludeFees.checked) / 100).toFixed(2);
+    };
+    refundModalAmountInput.value = (refundDefaultCents(amount, feeCents, false) / 100).toFixed(2);
     refundModalAmountInput.max = (amount / 100).toFixed(2);
 
     // Clear form fields

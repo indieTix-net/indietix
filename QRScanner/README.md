@@ -16,7 +16,7 @@ One HTML/JS/CSS trio per page, all loaded with `config.js` as the first script t
 | `index.html` | Ticket Scanner — camera-based QR check-in, the default landing page |
 | `products.html` | Manual Checkin / List Tickets — search and check in tickets by hand; also where Transfer Ticket and Print Ticket live. Each ticket's order number links to that order; `?order=<id>` shows all of one order's tickets |
 | `dashboard.html` | Today's Dashboard — live showtimes and check-in activity |
-| `order.html` | List Orders — search orders, refund/cancel/resend, edit buyer contact info. Each order number links to all of its tickets; `?order=<id>` shows one order |
+| `order.html` | List Orders — search orders, refund/cancel/resend, edit buyer contact info. A refund defaults to the order total minus Square service charges (online fee), with an "Also refund the fee" box. Each order number links to all of its tickets; `?order=<id>` shows one order |
 | `reports.html` | Event Report — per-showtime reporting with Excel/CSV export (the only export in the app) |
 | `insights.html` | AI-driven sales Q&A, admin-only |
 | `getMovieInfo.html` | Movie Info Lookup — OMDB-backed movie creation, builds the Square catalog item |

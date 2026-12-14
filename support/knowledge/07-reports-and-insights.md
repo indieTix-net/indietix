@@ -30,6 +30,8 @@ Insights only reads your sales data; it can't change anything.
 
 Cinemas that report to film-industry services (for example comScore/Rentrak) can have the daily box-office files sent automatically every night.
 
+A ticket's price in reports is what the ticket itself sold for, after any discount. Square Online's online fee (a service charge) isn't part of it.
+
 1. In **Client Settings → Theater Settings**, enter your **Theater ID**, **Theater Name**, **EBOR Theatre No.**, **Sales Tax Rate (%)** (the part of the ticket price that's tax) and **Screen Numbers** (which room is which screen).
 2. Under **FTP Settings**, turn on **Enable FTP uploads** and enter each destination your reporting services gave you.
 
