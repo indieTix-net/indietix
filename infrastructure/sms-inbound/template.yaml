@@ -13,9 +13,9 @@ Parameters:
     Type: String
     Default: indietix-sandbox
     Description: Namespace prefix for this environment (e.g. indietix-sandbox, indietix-prod, myvenue-prod)
-  SmsUtilsLayerArn:
+  SharedLayerArn:
     Type: String
-    Description: LayerVersion ARN for this environment's sms-utils layer (published by bootstrap.sh before this stack deploys)
+    Description: LayerVersion ARN for this environment's indietixShared layer (sms-utils, ticket-pdf-lib, square-api-lib, db-tls; published by bootstrap.sh before this stack deploys)
 
 Resources:
   InboundSmsTopic:
@@ -43,7 +43,7 @@ Resources:
       MemorySize: 128
       Layers:
         - !Ref SmsInboundLayer
-        - !Ref SmsUtilsLayerArn
+        - !Ref SharedLayerArn
       Policies:
         - Statement:
             - Effect: Allow

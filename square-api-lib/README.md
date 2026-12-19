@@ -50,7 +50,7 @@ npm test
 
 ## Using it
 
-Consumers declare it as `"square-api-lib": "file:../square-api-lib"` (for tests) and get it at runtime from the `squareApiLib` Lambda layer:
+Consumers declare it as `"square-api-lib": "file:../square-api-lib"` (for tests) and get it at runtime from the shared `indietixShared` Lambda layer (see `shared-layer/README.md`):
 
 ```js
 import * as squareApi from 'square-api-lib';
@@ -58,31 +58,4 @@ const response = await squareApi.squareFetch(token, `/v2/orders/${orderId}`, { m
 if (!response.ok) { /* this call site's own handling */ }
 ```
 
-Consumers and their `infrastructure/lib/repo-config.sh` entries:
-
-| Lambda | repo-config entry |
-|---|---|
-| expireQRCodeSquareModifiers | `square-api-lib` |
-| marketingEngine | `square-api-lib-marketing-engine` |
-| QRScanner | `square-api-lib-qrscanner` |
-| getSquareOrders | `square-api-lib-get-square-orders` |
-| squareTokenRefresher | none: bootstrap stack only, no production function |
-
-`bootstrap.sh` publishes the layer once and passes it to all five stacks.
-
-QRScanner and getSquareOrders now carry four layers each (own deps, `sms-utils`, `ticket-pdf-lib`, this). AWS allows five per function, so check `aws lambda get-function-configuration` in production first: if Lambda Insights is attached too, they'll be at the limit.
-
-**Production rollout order:** publish the layer and attach it to every consumer *before* deploying any consumer's code. The code imports `square-api-lib` at load time and fails without the layer.
-
-```bash
-cd infrastructure
-./deploy.sh deploy-layer square-api-lib                     # build + publish once
-./deploy.sh attach-layer square-api-lib                     # -> expireQRCodeSquareModifiers
-./deploy.sh attach-layer square-api-lib-marketing-engine    # -> marketingEngine
-./deploy.sh attach-layer square-api-lib-qrscanner           # -> QRScanner
-./deploy.sh attach-layer square-api-lib-get-square-orders   # -> getSquareOrders
-./deploy.sh deploy expireQRCodeSquareModifiers
-./deploy.sh deploy marketingEngine
-./deploy.sh deploy QRScanner
-./deploy.sh deploy getSquareOrders
-```
+Consumers: expireQRCodeSquareModifiers, marketingEngine, QRScanner, getSquareOrders, and squareTokenRefresher (test environments only).

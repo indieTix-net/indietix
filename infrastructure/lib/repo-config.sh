@@ -9,6 +9,10 @@
 # layer migration) go unnoticed in the SAM-deployed sandbox for weeks.
 # Not meant to be run directly -- source it.
 #
+# The one-package layers this replaced; attach-layer shared-layer-<repo>
+# removes them from the function.
+OLD_SHARED_LAYERS="smsUtils ticketPdfLib squareApiLib"
+
 # Requires the sourcing script to have already set SCRIPT_DIR to its own
 # directory before sourcing this file, same convention both deploy.sh and
 # bootstrap.sh already use.
@@ -21,10 +25,9 @@ ALL_REPOS="getSquareOrders clientSetup-Teardown clientReporting expireQRCodeSqua
 # Per-repo config. Sets AWS_FN, SRC_DIR, FILES (newline-separated, relative
 # to SRC_DIR), LAYER_NAME (empty if none), LAYER_PKG_DIR (dir containing the
 # layer's package.json; empty if LAYER_NAME is empty or has no separate
-# package dir to rebuild from), BUNDLED_PACKAGES (space-separated shared
-# packages copied into the function's own code bundle at node_modules/<name>
-# instead of attached as a layer: a function may have at most 5 layers and
-# QRScanner already has 5. Small, dependency-free packages only; db-tls).
+# package dir to rebuild from), USES_SHARED_LAYER ("true" when the
+# function imports any package of the combined indietixShared layer; see
+# shared-layer/README.md).
 #
 # Every function's file list below was verified by diffing a fresh build
 # against the actual live code.zip on 2026-10-13 -- not guessed. If you add
@@ -33,7 +36,7 @@ ALL_REPOS="getSquareOrders clientSetup-Teardown clientReporting expireQRCodeSqua
 # with QRScanner's missing crypto-utils.mjs/data-filter-utils.mjs).
 # ---------------------------------------------------------------------------
 load_config() {
-  AWS_FN=""; SRC_DIR=""; FILES=""; LAYER_NAME=""; LAYER_PKG_DIR=""; DEV_FN=""; LAYER_INCLUDE_SELF=""; BUNDLED_PACKAGES=""
+  AWS_FN=""; SRC_DIR=""; FILES=""; LAYER_NAME=""; LAYER_PKG_DIR=""; DEV_FN=""; LAYER_INCLUDE_SELF=""; USES_SHARED_LAYER=""; LAYER_SHARED=""
 
   case "$1" in
     getSquareOrders)
@@ -43,7 +46,7 @@ load_config() {
       LAYER_NAME="ticketing"
       LAYER_PKG_DIR="$ROOT/getSquareOrders/ticketing"
       DEV_FN="indietix-sandbox-get-square-orders"
-      BUNDLED_PACKAGES="db-tls"
+      USES_SHARED_LAYER="true"
       ;;
     clientSetup-Teardown)
       AWS_FN="clientSetup_Teardown"
@@ -52,7 +55,7 @@ load_config() {
       LAYER_NAME="clientSetup_Teardown"
       LAYER_PKG_DIR="$ROOT/clientSetup-Teardown/nodejs"
       DEV_FN="indietix-sandbox-client-setup-teardown"
-      BUNDLED_PACKAGES="db-tls"
+      USES_SHARED_LAYER="true"
       ;;
     clientReporting)
       AWS_FN="clientReporting"
@@ -61,7 +64,7 @@ load_config() {
       LAYER_NAME="clientSetup_Teardown"
       LAYER_PKG_DIR="$ROOT/clientSetup-Teardown/nodejs"
       DEV_FN="indietix-sandbox-client-reporting"
-      BUNDLED_PACKAGES="db-tls"
+      USES_SHARED_LAYER="true"
       ;;
     expireQRCodeSquareModifiers)
       AWS_FN="expireQRCodeSquareModifiers"
@@ -70,7 +73,7 @@ load_config() {
       LAYER_NAME="expiredModifiers"
       LAYER_PKG_DIR="$ROOT/expireQRCodeSquareModifiers/src/nodejs"
       DEV_FN="indietix-sandbox-expire-modifiers"
-      BUNDLED_PACKAGES="db-tls"
+      USES_SHARED_LAYER="true"
       ;;
     DailyPgQueryAndSftp)
       AWS_FN="DailyPgQueryAndSftp"
@@ -79,7 +82,7 @@ load_config() {
       LAYER_NAME="dailyPGBdor"
       LAYER_PKG_DIR="$ROOT/DailyPgQueryAndSftp/dependencies"
       DEV_FN="indietix-sandbox-daily-pg-sftp"
-      BUNDLED_PACKAGES="db-tls"
+      USES_SHARED_LAYER="true"
       ;;
     smsOptInOptOut)
       AWS_FN="textingOpt_In-Opt_Out"
@@ -88,7 +91,7 @@ load_config() {
       LAYER_NAME="smsOptIn_OptOut"
       LAYER_PKG_DIR=""
       DEV_FN="indietix-sandbox-sms-inbound"
-      BUNDLED_PACKAGES="db-tls"
+      USES_SHARED_LAYER="true"
       ;;
     squareTokenRefresher)
       # Bootstrap-only for now: no production function exists, so it's
@@ -99,7 +102,7 @@ load_config() {
       LAYER_NAME=""
       LAYER_PKG_DIR=""
       DEV_FN="indietix-sandbox-square-token-refresher"
-      BUNDLED_PACKAGES="db-tls"
+      USES_SHARED_LAYER="true"
       ;;
     square-queue-forwarder)
       AWS_FN="square-queue-forwarder"
@@ -116,7 +119,7 @@ load_config() {
       LAYER_NAME="qrscannerWebsite"
       LAYER_PKG_DIR="$ROOT/QRScanner/nodePackages"
       DEV_FN="indietix-sandbox-qrscanner"
-      BUNDLED_PACKAGES="db-tls"
+      USES_SHARED_LAYER="true"
       ;;
     marketingEngine)
       AWS_FN="marketingEngine"
@@ -125,106 +128,31 @@ load_config() {
       LAYER_NAME="marketingEngine"
       LAYER_PKG_DIR="$ROOT/marketingEngine/src/nodejs"
       DEV_FN="indietix-sandbox-marketing-engine"
-      BUNDLED_PACKAGES="db-tls"
+      USES_SHARED_LAYER="true"
       ;;
-    sms-utils-get-square-orders)
-      # Shared phone/SMS layer -- not a Lambda of its own, so deliberately
-      # NOT in ALL_REPOS (same reasoning as ticket-pdf-lib). One entry per
-      # consuming function, all sharing LAYER_NAME, matching the existing
-      # clientSetup-Teardown/clientReporting shared-layer pattern.
-      AWS_FN="getSquareOrders"
+    shared-layer|shared-layer-*)
+      # The combined layer of IndieTix's own shared packages (sms-utils,
+      # ticket-pdf-lib, square-api-lib, db-tls; the list is in
+      # shared-layer/package.json). Not a Lambda of its own, so NOT in
+      # ALL_REPOS. `deploy-layer shared-layer` publishes it once;
+      # `attach-layer shared-layer-<repo>` attaches it to that repo's
+      # function (e.g. shared-layer-QRScanner), replacing the old
+      # one-package layers. Replaced smsUtils/ticketPdfLib/squareApiLib
+      # 2026-12-19: QRScanner was at Lambda's 5-layer limit.
+      if [ "$1" = "shared-layer" ]; then
+        load_config QRScanner
+      else
+        load_config "${1#shared-layer-}"
+        if [ "$USES_SHARED_LAYER" != "true" ]; then
+          echo "${1#shared-layer-} doesn't use the shared layer (USES_SHARED_LAYER)." >&2
+          exit 1
+        fi
+      fi
       SRC_DIR=""
       FILES=""
-      LAYER_NAME="smsUtils"
-      LAYER_PKG_DIR="$ROOT/sms-utils"
-      LAYER_INCLUDE_SELF="true"
-      DEV_FN="indietix-sandbox-get-square-orders"
-      ;;
-    sms-utils-sms-opt-in-opt-out)
-      AWS_FN="textingOpt_In-Opt_Out"
-      SRC_DIR=""
-      FILES=""
-      LAYER_NAME="smsUtils"
-      LAYER_PKG_DIR="$ROOT/sms-utils"
-      LAYER_INCLUDE_SELF="true"
-      DEV_FN="indietix-sandbox-sms-inbound"
-      ;;
-    sms-utils-qrscanner)
-      AWS_FN="QRScanner"
-      SRC_DIR=""
-      FILES=""
-      LAYER_NAME="smsUtils"
-      LAYER_PKG_DIR="$ROOT/sms-utils"
-      LAYER_INCLUDE_SELF="true"
-      DEV_FN="indietix-sandbox-qrscanner"
-      ;;
-    ticket-pdf-lib)
-      # Shared QR/PDF rendering layer -- not a Lambda of its own, so
-      # deliberately NOT in ALL_REPOS (cmd_deploy_all/cmd_status loop over
-      # ALL_REPOS and would otherwise redeploy QRScanner's function code
-      # with this entry's empty FILES list). Only reachable via explicit
-      # `deploy-layer ticket-pdf-lib` / `attach-layer ticket-pdf-lib`,
-      # which attaches the layer to QRScanner. getSquareOrders is a second
-      # consumer now too -- see ticket-pdf-lib-get-square-orders below,
-      # since one entry = one attach target in this script's design.
-      AWS_FN="QRScanner"
-      SRC_DIR=""
-      FILES=""
-      LAYER_NAME="ticketPdfLib"
-      LAYER_PKG_DIR="$ROOT/ticket-pdf-lib"
-      LAYER_INCLUDE_SELF="true"
-      DEV_FN="indietix-sandbox-qrscanner"
-      ;;
-    ticket-pdf-lib-get-square-orders)
-      AWS_FN="getSquareOrders"
-      SRC_DIR=""
-      FILES=""
-      LAYER_NAME="ticketPdfLib"
-      LAYER_PKG_DIR="$ROOT/ticket-pdf-lib"
-      LAYER_INCLUDE_SELF="true"
-      DEV_FN="indietix-sandbox-get-square-orders"
-      ;;
-    square-api-lib)
-      # Shared Square API layer (every Square REST call goes through it)
-      # -- not a Lambda of its own, so deliberately NOT in ALL_REPOS (same
-      # reasoning as ticket-pdf-lib). One entry per consuming function,
-      # all sharing LAYER_NAME: this one attaches to the expire Lambda; the
-      # -marketing-engine, -qrscanner and -get-square-orders entries below
-      # attach it to the other three.
-      AWS_FN="expireQRCodeSquareModifiers"
-      SRC_DIR=""
-      FILES=""
-      LAYER_NAME="squareApiLib"
-      LAYER_PKG_DIR="$ROOT/square-api-lib"
-      LAYER_INCLUDE_SELF="true"
-      DEV_FN="indietix-sandbox-expire-modifiers"
-      ;;
-    square-api-lib-marketing-engine)
-      AWS_FN="marketingEngine"
-      SRC_DIR=""
-      FILES=""
-      LAYER_NAME="squareApiLib"
-      LAYER_PKG_DIR="$ROOT/square-api-lib"
-      LAYER_INCLUDE_SELF="true"
-      DEV_FN="indietix-sandbox-marketing-engine"
-      ;;
-    square-api-lib-qrscanner)
-      AWS_FN="QRScanner"
-      SRC_DIR=""
-      FILES=""
-      LAYER_NAME="squareApiLib"
-      LAYER_PKG_DIR="$ROOT/square-api-lib"
-      LAYER_INCLUDE_SELF="true"
-      DEV_FN="indietix-sandbox-qrscanner"
-      ;;
-    square-api-lib-get-square-orders)
-      AWS_FN="getSquareOrders"
-      SRC_DIR=""
-      FILES=""
-      LAYER_NAME="squareApiLib"
-      LAYER_PKG_DIR="$ROOT/square-api-lib"
-      LAYER_INCLUDE_SELF="true"
-      DEV_FN="indietix-sandbox-get-square-orders"
+      LAYER_NAME="indietixShared"
+      LAYER_PKG_DIR="$ROOT/shared-layer"
+      LAYER_SHARED="true"
       ;;
     *)
       echo "Unknown repo: '$1'" >&2

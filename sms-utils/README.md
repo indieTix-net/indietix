@@ -29,4 +29,4 @@ npm test
 
 ## Using this as a Lambda layer
 
-Same `deploy-layer`/`attach-layer` pattern as `ticket-pdf-lib` (see `infrastructure/DEPLOY.md` and that repo's README) -- package `src/` + `node_modules/` (minus devDependencies) into the layer, attach to each consuming function, import via the layer's mount path at runtime.
+It ships in the shared `indietixShared` layer with the other shared packages; see `shared-layer/README.md` for building and attaching it.

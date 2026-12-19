@@ -610,15 +610,12 @@ sync_stack_source() {
 }
 
 # publish_layer_sandbox <repo-config-key> -- builds and publishes a new
-# version of a shared layer (sms-utils, ticket-pdf-lib) into THIS
-# environment's own AWS account/region, under an EnvPrefix-namespaced
-# layer name so it can't collide with production's layer of the same
-# base name, or with another bootstrap environment's. Echoes the new
-# LayerVersionArn. Several repo-config.sh keys share one underlying
-# LAYER_NAME (e.g. sms-utils-qrscanner and sms-utils-sms-opt-in-opt-out
-# are both "smsUtils") -- call this once per distinct layer, not once per
-# consumer, and reuse the returned ARN across every consuming
-# deploy_stack call.
+# version of a layer (the shared indietixShared layer: "shared-layer") into
+# THIS environment's own AWS account/region, under an EnvPrefix-namespaced
+# layer name so it can't collide with production's layer of the same base
+# name, or with another bootstrap environment's. Echoes the new
+# LayerVersionArn. Call it once per layer and reuse the returned ARN
+# across every consuming deploy_stack call.
 publish_layer_sandbox() {
   local repo_key="$1"
   load_config "$repo_key"
@@ -841,22 +838,14 @@ cmd_up() {
     echo
   fi
 
-  # 3b. Shared layers (sms-utils, ticket-pdf-lib, square-api-lib) --
-  # built and published fresh into THIS environment, before any of their
-  # consumers deploy.
-  # Several repo-config.sh keys share one underlying LAYER_NAME (e.g.
-  # sms-utils-qrscanner / sms-utils-sms-opt-in-opt-out / sms-utils-
-  # get-square-orders are all "smsUtils") -- publish each distinct layer
-  # exactly once and reuse the ARN, rather than rebuilding/republishing
-  # per consumer.
-  echo "=== Publishing shared layers for this environment ==="
-  local sms_utils_layer_arn ticket_pdf_lib_layer_arn square_api_lib_layer_arn
-  sms_utils_layer_arn=$(publish_layer_sandbox "sms-utils-qrscanner")
-  echo "sms-utils: $sms_utils_layer_arn"
-  ticket_pdf_lib_layer_arn=$(publish_layer_sandbox "ticket-pdf-lib")
-  echo "ticket-pdf-lib: $ticket_pdf_lib_layer_arn"
-  square_api_lib_layer_arn=$(publish_layer_sandbox "square-api-lib")
-  echo "square-api-lib: $square_api_lib_layer_arn"
+  # 3b. The shared layer (indietixShared: sms-utils, ticket-pdf-lib,
+  # square-api-lib, db-tls; shared-layer/README.md) -- built and published
+  # fresh into THIS environment once, before any of its consumers deploy,
+  # and passed to every stack as SharedLayerArn.
+  echo "=== Publishing the shared layer for this environment ==="
+  local shared_layer_arn
+  shared_layer_arn=$(publish_layer_sandbox "shared-layer")
+  echo "indietixShared: $shared_layer_arn"
   echo
 
   # 4. The 7 VPC-attached Lambdas (need step 1's exports). Each one's
@@ -870,44 +859,40 @@ cmd_up() {
   echo
 
   sync_stack_source "client-setup-teardown" "clientSetup-Teardown"
-  # The stack's SQL runner (sql-runner/, deployed as-is) imports db-tls too.
-  bundle_packages "$SCRIPT_DIR/client-setup-teardown/sql-runner" db-tls
   deploy_stack "client-setup-teardown" "client-setup-teardown" \
-    "TicketTemplatesBucket=${ticket_templates_bucket}"
+    "TicketTemplatesBucket=${ticket_templates_bucket}" "SharedLayerArn=${shared_layer_arn}"
 
   sync_stack_source "get-square-orders" "getSquareOrders"
   deploy_stack "get-square-orders" "get-square-orders" \
-    "SmsUtilsLayerArn=${sms_utils_layer_arn}" "TicketPdfLibLayerArn=${ticket_pdf_lib_layer_arn}" \
-    "SquareApiLibLayerArn=${square_api_lib_layer_arn}"
+    "SharedLayerArn=${shared_layer_arn}"
 
   sync_stack_source "qrscanner" "QRScanner"
   deploy_stack "qrscanner" "qrscanner" \
-    "SmsUtilsLayerArn=${sms_utils_layer_arn}" "TicketPdfLibLayerArn=${ticket_pdf_lib_layer_arn}" \
-    "SquareApiLibLayerArn=${square_api_lib_layer_arn}"
+    "SharedLayerArn=${shared_layer_arn}"
 
   sync_stack_source "client-reporting" "clientReporting"
-  deploy_stack "client-reporting" "client-reporting"
+  deploy_stack "client-reporting" "client-reporting" "SharedLayerArn=${shared_layer_arn}"
 
   sync_stack_source "daily-pg-sftp" "DailyPgQueryAndSftp"
-  deploy_stack "daily-pg-sftp" "daily-pg-sftp"
+  deploy_stack "daily-pg-sftp" "daily-pg-sftp" "SharedLayerArn=${shared_layer_arn}"
 
   sync_stack_source "expire-modifiers" "expireQRCodeSquareModifiers"
   deploy_stack "expire-modifiers" "expire-modifiers" \
-    "SquareApiLibLayerArn=${square_api_lib_layer_arn}"
+    "SharedLayerArn=${shared_layer_arn}"
 
   sync_stack_source "square-token-refresher" "squareTokenRefresher"
   deploy_stack "square-token-refresher" "square-token-refresher" \
-    "SquareApiLibLayerArn=${square_api_lib_layer_arn}"
+    "SharedLayerArn=${shared_layer_arn}"
 
   sync_stack_source "marketing-engine" "marketingEngine"
   deploy_stack "marketing-engine" "marketing-engine" \
     "EnablePollerSchedule=${ENABLE_MARKETING_POLLER}" \
-    "SquareApiLibLayerArn=${square_api_lib_layer_arn}"
+    "SharedLayerArn=${shared_layer_arn}"
 
   # 5. Inbound SMS.
   sync_stack_source "sms-inbound" "smsOptInOptOut"
   deploy_stack "sms-inbound" "sms-inbound" \
-    "SmsUtilsLayerArn=${sms_utils_layer_arn}"
+    "SharedLayerArn=${shared_layer_arn}"
 
   # 5a. Which Square the Lambdas call (SQUARE_ENVIRONMENT).
   echo "Square API for this environment: $SQUARE_API_BASE"

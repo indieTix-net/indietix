@@ -33,7 +33,7 @@ jobs:
       suites: ${{ github.event_name == 'workflow_dispatch' && steps.all.outputs.suites || steps.filter.outputs.changes }}
     steps:
       - id: all
-        run: echo 'suites=["QRScanner","getSquareOrders","smsOptInOptOut","marketingEngine","DailyPgQueryAndSftp","expireQRCodeSquareModifiers","clientReporting","clientSetup-Teardown","test-db-harness","square-queue-forwarder","sms-utils","ticket-pdf-lib","square-api-lib","db-tls","squareTokenRefresher","support","demo-data","help"]' >> "$GITHUB_OUTPUT"
+        run: echo 'suites=["QRScanner","getSquareOrders","smsOptInOptOut","marketingEngine","DailyPgQueryAndSftp","expireQRCodeSquareModifiers","clientReporting","clientSetup-Teardown","test-db-harness","square-queue-forwarder","sms-utils","ticket-pdf-lib","square-api-lib","db-tls","shared-layer","squareTokenRefresher","support","demo-data","help"]' >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         if: github.event_name != 'workflow_dispatch'
       - id: filter
@@ -123,9 +123,17 @@ jobs:
             db-tls:
               - '.github/workflows/test.yml'
               - 'db-tls/**'
-              # consumers.test.mjs checks every consumer and the deploy bundling
+            shared-layer:
+              # sharedLayer.test.mjs builds the layer and checks every consumer
+              - '.github/workflows/test.yml'
+              - 'shared-layer/**'
+              - 'sms-utils/**'
+              - 'ticket-pdf-lib/**'
+              - 'square-api-lib/**'
+              - 'db-tls/**'
               - 'infrastructure/lib/**'
               - 'infrastructure/bootstrap.sh'
+              - 'infrastructure/*/template.yaml'
               - 'infrastructure/client-setup-teardown/sql-runner/**'
               - '*/package.json'
               - '*/src/**'

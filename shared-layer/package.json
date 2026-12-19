@@ -1,0 +1,30 @@
+{
+  "name": "indietix-shared-layer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Definition of the indietixShared Lambda layer: IndieTix's own shared packages, each with its own dependencies nested inside it. Built by infrastructure/lib/build-helpers.sh.",
+  "indietixLayer": {
+    "name": "indietixShared",
+    "packages": [
+      "sms-utils",
+      "ticket-pdf-lib",
+      "square-api-lib",
+      "db-tls"
+    ]
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/indieTix-net/indietix.git",
+    "directory": "shared-layer"
+  },
+  "license": "AGPL-3.0-or-later",
+  "engines": {
+    "node": "22.x"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-s3": "^3.1090.0"
+  }
+}

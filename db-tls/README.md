@@ -21,11 +21,9 @@ QRScanner (`app.mjs`, `models/*`), getSquareOrders, smsOptInOptOut, marketingEng
 
 It is CommonJS, so the CommonJS functions `require('db-tls')` and the ES-module ones `import { databaseSsl } from 'db-tls'`.
 
-## How it ships: in each function's code, not as a layer
+## How it ships
 
-Unlike `sms-utils`, `ticket-pdf-lib` and `square-api-lib`, this package isn't a Lambda layer. A function can have at most 5 layers, and production QRScanner already has 5. Instead, `BUNDLED_PACKAGES="db-tls"` in `infrastructure/lib/repo-config.sh` makes `deploy.sh` and `bootstrap.sh` copy it into each function's own code bundle at `node_modules/db-tls`. A normal code deploy picks up a change, with no `attach-layer` step. Only small packages with no dependencies of their own should ship this way.
-
-Each consumer also lists `"db-tls": "file:../db-tls"` in its `package.json` for its tests. `test/consumers.test.mjs` fails if a consumer stops using the package, keeps its own copy of the rules, or isn't bundled.
+In the shared `indietixShared` Lambda layer, with `sms-utils`, `ticket-pdf-lib` and `square-api-lib` (see `shared-layer/README.md`). Each consumer also lists `"db-tls": "file:../db-tls"` in its `package.json` for its tests. `shared-layer/test/sharedLayer.test.mjs` fails if a database-connecting function stops using it, keeps its own copy of the rules, or doesn't get the layer.
 
 ## Tests
 

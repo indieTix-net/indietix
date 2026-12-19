@@ -1,7 +1,7 @@
 {
   "name": "db-tls",
   "version": "1.0.0",
-  "description": "Shared database TLS settings for IndieTix: every Aurora/RDS connection is encrypted with Amazon's certificate checked. Copied into each consuming function's code bundle at deploy time (not a layer).",
+  "description": "Shared database TLS settings for IndieTix: every Aurora/RDS connection is encrypted with Amazon's certificate checked. Ships in the shared indietixShared layer (shared-layer/).",
   "main": "src/index.js",
   "scripts": {
     "test": "node --test test/*.test.mjs"

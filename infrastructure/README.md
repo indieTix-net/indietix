@@ -357,7 +357,7 @@ npm install
 npm test
 ```
 
-Shared packages (`sms-utils`, `ticket-pdf-lib`, `square-api-lib`, `db-tls`, `test-db-harness`, and `clientSetup-Teardown` for the schema) are pulled in from their sibling folders, which is one more reason the folder names have to match exactly.
+Shared packages (`sms-utils`, `ticket-pdf-lib`, `square-api-lib`, `db-tls` (all four ship in the one `indietixShared` layer, see `shared-layer/README.md`), `test-db-harness`, and `clientSetup-Teardown` for the schema) are pulled in from their sibling folders, which is one more reason the folder names have to match exactly.
 
 ### Continuous integration (GitHub Actions)
 
