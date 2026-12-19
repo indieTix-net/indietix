@@ -28,8 +28,8 @@ Only the buyer's name, email and phone can be changed on an order. Price and sho
 ![The refund form](images/refund-dialog.webp)
 
 1. Find the order and open **Actions → Refund Order**.
-2. Check the **Refund Amount**. It starts at the order total, minus any online fee Square charged the buyer (the form shows the fee). Tick **Also refund the fee** to give that back too, or lower the amount for a partial refund.
-3. Under the list of tickets, leave ticked the tickets that should stop working. Unticked tickets stay valid.
+2. Under the list of tickets, leave ticked the tickets being refunded. Unticked tickets stay valid and keep counting as sold in your box office reports.
+3. Check the **Refund Amount**. It follows the ticked tickets: with every ticket ticked it's the order total, minus any online fee Square charged the buyer (the form shows the fee); untick a ticket and its price comes off. Tick **Also refund the fee** to give back the fee too (with some tickets unticked, just their share of it). You can still type a different amount; if it doesn't match the ticked tickets, IndieTix explains the difference and asks before refunding.
 4. Pick who's processing it under **Processed By** (the names come from Client Settings → User Names) and write the **Reason for Refund**.
 5. Choose **Process Refund**. Square returns the money to the buyer's card, the refunded tickets are refused at the door straight away, and the order shows who refunded it and why.
 
