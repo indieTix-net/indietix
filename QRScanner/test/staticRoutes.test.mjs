@@ -21,11 +21,13 @@ test('GET /login: with no client config populated yet, fails explicitly rather t
   assert.equal(res.status, 503);
 });
 
-test('GET /login: once populated, redirects to the client\'s own hosted login page', async () => {
+test('GET /login: another venue\'s request never decides where /login goes; ?client= does', async () => {
   await ctx.request('GET', '/api/client/branding', { token: ctx.clientToken });
-  const res = await fetch(`${ctx.baseUrl}/login`, { redirect: 'manual' });
+  const bare = await fetch(`${ctx.baseUrl}/login`, { redirect: 'manual' });
+  assert.equal(bare.status, 503, 'settings from the earlier request are not reused');
+  const res = await fetch(`${ctx.baseUrl}/login?client=${ctx.clientId}`, { redirect: 'manual' });
   assert.ok([301, 302, 307, 308].includes(res.status));
-  assert.equal(res.headers.get('location'), 'https://example.com/login.html');
+  assert.equal(res.headers.get('location'), `https://example.com/login.html?client=${ctx.clientId}`);
 });
 
 test('GET /: requires auth', async () => {

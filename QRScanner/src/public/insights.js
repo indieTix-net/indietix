@@ -116,7 +116,9 @@ function displayResults(answer, question, sql) {
     }
     
     // Format the answer (convert markdown-style formatting to HTML)
-    let formattedAnswer = answer
+    // Escape first: the answer can quote venue data (buyer names), so only
+    // the bold and paragraph markup below may become HTML
+    let formattedAnswer = escapeHtml(answer)
         // Convert **bold** to <strong>
         .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
         // Convert line breaks to paragraphs
@@ -249,7 +251,5 @@ function setLoading(isLoading) {
  * Escape HTML to prevent XSS
  */
 function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+    return window.escapeHtml(text);
 }

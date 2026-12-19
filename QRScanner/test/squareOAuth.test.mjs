@@ -251,6 +251,7 @@ test("callback: the venue gets the environment's app-wide webhook key and URL, a
   const config = await storedConfig();
   assert.equal(config.SQUARE_SIGNATURE_KEY, 'app-subscription-key');
   assert.equal(config.SQUARE_WEBHOOK_URL, 'https://hooks.example.com/webhook/square');
+  assert.equal(config.ENV_TYPE, 'prod', 'signatures checked once the key and URL are in');
   assert.equal(config.SQUARE_OAUTH_REVOKED_AT, null);
   ({ json } = await ctx.request('GET', '/api/square/oauth/status', { token: ctx.clientToken }));
   assert.equal(json.revokedAt, null);

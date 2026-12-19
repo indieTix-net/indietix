@@ -96,6 +96,9 @@ const { S3Client, CreateBucketCommand, DeleteBucketCommand, ListObjectsV2Command
 const { SecretsManagerClient, GetSecretValueCommand, CreateSecretCommand, DeleteSecretCommand } = require('@aws-sdk/client-secrets-manager');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
+// Database TLS (Aurora's certificate checked): the shared db-tls package
+// (security review 2026-12, finding 10).
+const { databaseSsl } = require('db-tls');
 
 // Initialize AWS clients
 const s3Client = new S3Client({ region: process.env.AWS_REGION || 'us-east-2' });
@@ -504,6 +507,86 @@ async function grantDatabasePermissions(dbConfig, clientUsername) {
  * @param {string} theaterName - Theater name for the bdor view
  * @param {string} filmCodePrefix - Per-client film-code prefix for bdor_for_date (2-4 uppercase letters)
  */
+
+// ---- INSIGHTS READ-ONLY LOGIN ----
+// The SQL that gives a venue its insights_<venue> login (see the comment at
+// its top). Kept here, not in a .sql file, because this function's package
+// is index.js alone; migrations.sql has the identical block for existing
+// venues (test/insightsReader.test.mjs keeps them the same).
+const INSIGHTS_READER_SQL = `-- ---- INSIGHTS READ-ONLY LOGIN ----
+-- Insights runs Claude-written SQL. It used to run as the venue's own login,
+-- guarded by a list of blocked table names, which SQL like
+-- query_to_xml('select ... from ' || ...) slipped past to read password
+-- hashes and the "Client" settings (JWT_SECRET included). Insights now runs
+-- as its own login, insights_<venue>, which can SELECT only the report
+-- tables below (never "Users", "Client", "ApiKey", "SkeletonKey",
+-- "MemberPass", or the opt-in / unsubscribe token columns). Whatever SQL it
+-- is handed, Postgres itself refuses anything else.
+--
+-- Run in the venue's own database, as a login that can create roles and
+-- update "Client" (onboarding's admin login; the cluster master for an
+-- existing venue). Idempotent: a re-run gives the login a new password and
+-- saves it, and re-applies the grants. The password is stored in the venue's
+-- configuration as INSIGHTS_DB_USER / INSIGHTS_DB_PASSWORD (never shown in
+-- Client Settings). Same block as migrations.sql's 2026-12-18 step (a test
+-- keeps them identical).
+DO $insights$
+DECLARE
+  reader text := 'insights_' || lower(current_database());
+  pw text := replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '');
+  t text;
+  cols text;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = reader) THEN
+    EXECUTE format('ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %L', reader, pw);
+  ELSE
+    EXECUTE format('CREATE ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %L', reader, pw);
+  END IF;
+  EXECUTE format('ALTER ROLE %I SET statement_timeout = %L', reader, '10s');
+  EXECUTE format('ALTER ROLE %I SET default_transaction_read_only = on', reader);
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), reader);
+  EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', reader);
+
+  -- Whole tables (none hold credentials or link tokens)
+  FOREACH t IN ARRAY ARRAY['QRCodeProduct', 'QRCodeProductToOrder', 'Customer', 'SmsConsent', 'SmsOutboundLog',
+                           'MarketingPost', 'MarketingSchedule', 'MembershipPlan', 'PassUse',
+                           'Event', 'TicketType', 'Showing'] LOOP
+    IF to_regclass(format('public.%I', t)) IS NOT NULL THEN
+      EXECUTE format('GRANT SELECT ON public.%I TO %I', t, reader);
+    END IF;
+  END LOOP;
+
+  -- Every column but the link tokens
+  FOREACH t IN ARRAY ARRAY['Order', 'MarketingEmailContact'] LOOP
+    IF to_regclass(format('public.%I', t)) IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON public.%I FROM %I', t, reader);
+      SELECT string_agg(format('%I', column_name), ', ' ORDER BY ordinal_position) INTO cols
+        FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = t
+         AND column_name NOT IN ('OptInToken', 'UnsubscribeToken');
+      EXECUTE format('GRANT SELECT (%s) ON public.%I TO %I', cols, t, reader);
+    END IF;
+  END LOOP;
+
+  UPDATE public."Client"
+     SET "configuration" = coalesce("configuration"::jsonb, '{}'::jsonb)
+                           || jsonb_build_object('INSIGHTS_DB_USER', reader, 'INSIGHTS_DB_PASSWORD', pw);
+END
+$insights$;
+-- ---- END INSIGHTS READ-ONLY LOGIN ----
+`;
+
+async function createInsightsReader(dbConfig, clientUsername) {
+  const pgClient = new Client({ ...dbConfig, database: clientUsername });
+  try {
+    await pgClient.connect();
+    await pgClient.query(INSIGHTS_READER_SQL);
+    console.log(`Insights read-only login ready for: ${clientUsername}`);
+  } finally {
+    await pgClient.end();
+  }
+}
+// ---- END INSIGHTS READ-ONLY LOGIN ----
 
 async function createDatabaseObjects(dbConfig, clientUsername, theaterId, theaterName, filmCodePrefix) {
   console.log(`Creating database objects for client: ${clientUsername}`);
@@ -1307,7 +1390,11 @@ async function insertClientRecord(dbConfig, clientUsername, clientData) {
     
    // Create configuration JSON
     const configuration = {
-      "ENV_TYPE": clientData.env_type || "dev",
+      // "prod" = getSquareOrders checks every webhook's Square signature. On
+      // whenever the venue arrives with a signature key and webhook URL to
+      // check against; without them, checking would refuse every order, so
+      // "dev" until they're set (QRScanner's Connect Square sets "prod").
+      "ENV_TYPE": clientData.env_type || (clientData.square_signature_key && clientData.square_webhook_url ? "prod" : "dev"),
       "SQUARE_ACCESS_TOKEN": clientData.square_access_token,
       "SQUARE_SIGNATURE_KEY": clientData.square_signature_key,
       "SQUARE_WEBHOOK_URL": clientData.square_webhook_url || "", // this deployment's own webhook endpoint (square-queue-forwarder's ApiEndpoint output); optional at onboarding, bootstrap.sh passes it -- was hardcoded to production's URL, found 2026-10-27 during a real bootstrap verification run
@@ -2127,6 +2214,9 @@ async function deleteClient(dbConfig, clientUsername) {
       // Drop the PostgreSQL user
       const dropUserQuery = `DROP USER IF EXISTS "${clientUsername}"`;
       await pgClient.query(dropUserQuery);
+      // ...and Insights' read-only login (INSIGHTS READ-ONLY LOGIN); its
+      // grants went with the database
+      await pgClient.query(`DROP ROLE IF EXISTS "insights_${clientUsername.toLowerCase()}"`);
       
       console.log(`PostgreSQL user deleted successfully: ${clientUsername}`);
       results.postgresUserDeleted = true;
@@ -2159,7 +2249,7 @@ exports.handler = async (event, context) => {
       port: parseInt(dbCredentials.port || '5432'),
       user: dbCredentials.username,
       password: dbCredentials.password,
-      ssl: dbCredentials.ssl === 'true' ? { rejectUnauthorized: false } : false,
+      ssl: databaseSsl(dbCredentials),
       // 20s, not 10s: an Aurora cluster allowed to auto-pause (sandbox,
       // AuroraMinCapacity 0) takes ~15s to resume on the first connection.
       connectionTimeoutMillis: 20000,
@@ -2315,6 +2405,9 @@ exports.handler = async (event, context) => {
     // Step 6: Insert client record
     await insertClientRecord(baseDbConfig, username, clientData);
 
+    // Step 6b: Insights' own read-only login (saved into the record above)
+    await createInsightsReader(baseDbConfig, username);
+
     // Step 7: Create S3 buckets
     const s3Results = await createS3Buckets(username, clientData.s3_bucket_prefix, clientData.settings?.STATIC_WEBSITE_URL);
 
@@ -2374,6 +2467,8 @@ exports.handler = async (event, context) => {
 // Does NOT change exports.handler's own behavior.
 exports.createDatabaseObjects = createDatabaseObjects;
 exports.MEMBERSHIP_SCHEMA_SQL = MEMBERSHIP_SCHEMA_SQL;
+exports.INSIGHTS_READER_SQL = INSIGHTS_READER_SQL;
+exports.createInsightsReader = createInsightsReader;
 exports.SHOWTIME_DRIFT_SCHEMA_SQL = SHOWTIME_DRIFT_SCHEMA_SQL;
 exports.createS3Buckets = createS3Buckets;
 exports.deleteVenueLogos = deleteVenueLogos;

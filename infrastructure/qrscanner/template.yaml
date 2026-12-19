@@ -14,15 +14,9 @@ Parameters:
     Type: String
     Default: indietix-sandbox
     Description: Namespace prefix for this environment (e.g. indietix-sandbox, indietix-prod, myvenue-prod)
-  SmsUtilsLayerArn:
+  SharedLayerArn:
     Type: String
-    Description: LayerVersion ARN for this environment's sms-utils layer (published by bootstrap.sh before this stack deploys)
-  TicketPdfLibLayerArn:
-    Type: String
-    Description: LayerVersion ARN for this environment's ticket-pdf-lib layer (published by bootstrap.sh before this stack deploys)
-  SquareApiLibLayerArn:
-    Type: String
-    Description: LayerVersion ARN for this environment's square-api-lib layer (published by bootstrap.sh before this stack deploys)
+    Description: LayerVersion ARN for this environment's indietixShared layer (sms-utils, ticket-pdf-lib, square-api-lib, db-tls; published by bootstrap.sh before this stack deploys)
 
 Resources:
   QrScannerLayer:
@@ -45,9 +39,7 @@ Resources:
       MemorySize: 1769  # matches production
       Layers:
         - !Ref QrScannerLayer
-        - !Ref SmsUtilsLayerArn
-        - !Ref TicketPdfLibLayerArn
-        - !Ref SquareApiLibLayerArn
+        - !Ref SharedLayerArn
       VpcConfig:
         SecurityGroupIds:
           - !ImportValue
@@ -75,10 +67,10 @@ Resources:
             Input: '{"indietixTask": "sync-memberships"}'
       FunctionUrlConfig:
         AuthType: NONE
-        Cors:
-          AllowOrigins: ["*"]
-          AllowMethods: ["*"]
-          AllowHeaders: ["*"]
+        # No Cors block: QRScanner answers CORS itself (app.mjs "CORS"),
+        # allowing only this environment's static site (CORS_ALLOWED_ORIGINS,
+        # set by bootstrap.sh) and venue addresses (VENUE_SITE_DOMAIN). A
+        # Cors block here would make Lambda answer preflights for any site.
       Policies:
         - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
         - Statement:

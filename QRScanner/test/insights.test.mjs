@@ -56,6 +56,23 @@ test('POST /api/insights/query: happy path generates SQL, runs it, and returns a
   }
 });
 
+test('POST /api/insights/query: both Claude calls carry the venue\'s own ANTHROPIC_API_KEY (per-request settings)', async () => {
+  installAnthropicMock({ sqlText: `SELECT COUNT(*) FROM "QRCodeProduct"`, answerText: 'None yet.' });
+  const mocked = globalThis.fetch;
+  const keys = [];
+  globalThis.fetch = async (url, opts) => {
+    if (url === 'https://api.anthropic.com/v1/messages') keys.push(opts.headers['x-api-key']);
+    return mocked(url, opts);
+  };
+  try {
+    const { status } = await ctx.request('POST', '/api/insights/query', { token: ctx.clientToken, body: { question: 'How many tickets?' } });
+    assert.equal(status, 200);
+    assert.deepEqual(keys, ['test-anthropic-key', 'test-anthropic-key']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('POST /api/insights/query: missing question is a 400', async () => {
   const { status } = await ctx.request('POST', '/api/insights/query', { token: ctx.clientToken, body: {} });
   assert.equal(status, 400);
@@ -205,8 +222,10 @@ test('POST /api/insights/query: a write that slips past the keyword list is stil
   installAnthropicMock({ sqlText: `SELECT nextval('"QRCodeProduct_ID_seq"')` });
   try {
     const { status, json } = await ctx.request('POST', '/api/insights/query', { token: ctx.clientToken, body: { question: 'bump a sequence' } });
-    assert.equal(status, 500, 'nextval is a write; READ ONLY must reject it');
-    assert.match(json.error, /read-only transaction/, 'must fail BECAUSE of read-only, not some other error');
+    // The insights_<venue> login has no right to the sequence at all, so
+    // Postgres refuses it before the READ ONLY transaction even matters.
+    assert.equal(status, 400, 'nextval is a write; it must be refused');
+    assert.match(json.error, /cannot access/);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -356,5 +375,40 @@ test('POST /api/insights/query: an answer step that runs too long is stopped wit
   } finally {
     globalThis.fetch = originalFetch;
     delete process.env.INSIGHTS_ANSWER_TIMEOUT_MS;
+  }
+});
+
+// ---- Security review 2026-12, finding 3: the read-only login ----
+
+test('POST /api/insights/query: query_to_xml with a built-up table name cannot read password hashes or settings', async () => {
+  await ctx.insertUser({ username: 'victim', password: 'whatever-password' });
+  for (const sqlText of [
+    `SELECT query_to_xml('select "Password" from "Us' || 'ers"', true, false, '') AS x`,
+    `SELECT query_to_xml('select configuration from "Cli' || 'ent"', true, false, '') AS x`
+  ]) {
+    installAnthropicMock({ sqlText });
+    try {
+      const { status, json } = await ctx.request('POST', '/api/insights/query', { token: ctx.clientToken, body: { question: 'sneaky' } });
+      assert.equal(status, 400, sqlText);
+      assert.match(json.error, /cannot access/);
+      assert.doesNotMatch(JSON.stringify(json), /\$2[aby]\$|JWT_SECRET/);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+test('POST /api/insights/query: a venue without its read-only login gets no answer at all', async () => {
+  const bare = await startTestServer({ clientId: 'NOREADERVENUE1', noInsightsReader: true, clientConfig: { ANTHROPIC_API_KEY: 'test-anthropic-key' } });
+  let called = false;
+  globalThis.fetch = async (...args) => { if (String(args[0]).includes('anthropic')) called = true; return originalFetch(...args); };
+  try {
+    const { status, json } = await bare.request('POST', '/api/insights/query', { token: bare.clientToken, body: { question: 'how many tickets' } });
+    assert.equal(status, 503);
+    assert.match(json.error, /isn't set up/);
+    assert.equal(called, false, 'no Claude call is made');
+  } finally {
+    globalThis.fetch = originalFetch;
+    await stopTestServer(bare);
   }
 });

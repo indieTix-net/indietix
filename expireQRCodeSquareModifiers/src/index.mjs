@@ -3,6 +3,9 @@ import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-sec
 import { SESClient, SendRawEmailCommand } from '@aws-sdk/client-ses';
 import * as squareApi from 'square-api-lib';
 import { syncNativeEvents, buildDriftEmail } from './native-events.mjs';
+// Database TLS (Aurora's certificate checked): the shared db-tls package
+// (security review 2026-12, finding 10).
+import { databaseSsl } from 'db-tls';
 
 // Initialize AWS clients
 const secretsClient = new SecretsManagerClient({ region: process.env.AWS_REGION || 'us-east-2' });
@@ -295,7 +298,7 @@ export const handler = async (event, context) => {
       port: parseInt(dbCredentials.port || '5432'),
       user: dbCredentials.username,
       password: dbCredentials.password,
-      ssl: dbCredentials.ssl === 'true' ? { rejectUnauthorized: false } : false,
+      ssl: databaseSsl(dbCredentials),
       // 20s, not 10s: an Aurora cluster allowed to auto-pause (sandbox,
       // AuroraMinCapacity 0) takes ~15s to resume on the first connection.
       connectionTimeoutMillis: 20000,

@@ -69,7 +69,7 @@ function renderShowtimes() {
     
     showtimesList.innerHTML = showtimes.map((showtime, index) => `
         <div class="showtime-item">
-            <span class="showtime-text">${showtime.formatted} <small class="text-muted">(${ShowtimeForm.describeSeats(showtime.capacity, showtime.heldSeats)})</small></span>
+            <span class="showtime-text">${window.escapeHtml(showtime.formatted)} <small class="text-muted">(${window.escapeHtml(ShowtimeForm.describeSeats(showtime.capacity, showtime.heldSeats))})</small></span>
             <button class="btn btn-sm btn-danger" onclick="removeShowtime(${index})">Remove</button>
         </div>
     `).join('');

@@ -77,8 +77,8 @@ function renderShowtimesList() {
     listContainer.innerHTML = showtimes.map((showtime, index) => `
         <div class="showtime-item">
             <div class="showtime-item-info">
-                ${showtime.formatted}
-                <small class="text-muted">(${ShowtimeForm.describeSeats(showtime.capacity, showtime.heldSeats)})</small>
+                ${window.escapeHtml(showtime.formatted)}
+                <small class="text-muted">(${window.escapeHtml(ShowtimeForm.describeSeats(showtime.capacity, showtime.heldSeats))})</small>
             </div>
             <div class="showtime-item-actions">
                 <button class="btn btn-sm btn-danger" onclick="removeShowtime(${index})">
@@ -243,12 +243,15 @@ function displaySearchResults(movies) {
     resultsSection.style.display = 'block';
     document.getElementById('movie-details').style.display = 'none';
     
+    // OMDb's text is outside data: escape it, and pass the ID as a JSON string
+    // (entities in onclick="..." are decoded before the JS runs)
+    const h = window.escapeHtml;
     resultsContainer.innerHTML = movies.map(movie => `
-        <div class="result-card" onclick="selectMovie('${movie.imdbID}')">
-            <img src="${movie.Poster !== 'N/A' ? movie.Poster : 'https://via.placeholder.com/300x450?text=No+Poster'}" 
-                 alt="${movie.Title}">
-            <h4>${movie.Title}</h4>
-            <p>${movie.Year}</p>
+        <div class="result-card" onclick="selectMovie(${h(JSON.stringify(String(movie.imdbID ?? '')))})">
+            <img src="${h(movie.Poster !== 'N/A' ? movie.Poster : 'https://via.placeholder.com/300x450?text=No+Poster')}" 
+                 alt="${h(movie.Title)}">
+            <h4>${h(movie.Title)}</h4>
+            <p>${h(movie.Year)}</p>
         </div>
     `).join('');
 }
@@ -492,7 +495,7 @@ function displayMovieDetails(movie) {
     // Trailer info (OMDB doesn't provide this, so we'll show IMDB link)
     const trailerP = document.getElementById('detail-trailer');
     if (movie.imdbID) {
-        trailerP.innerHTML = `<a href="https://www.imdb.com/title/${movie.imdbID}" target="_blank">View on IMDb</a>`;
+        trailerP.innerHTML = `<a href="https://www.imdb.com/title/${encodeURIComponent(movie.imdbID)}" target="_blank" rel="noopener">View on IMDb</a>`;
     } else {
         trailerP.textContent = 'N/A';
     }
@@ -1050,8 +1053,8 @@ function createMovieBlockV2(showtime, type) {
     const endTimeStr = formatTime(end);
     
     block.innerHTML = `
-        <div class="movie-title" title="${title}">${title}</div>
-        <div class="movie-time">${startTimeStr} - ${endTimeStr}</div>
+        <div class="movie-title" title="${window.escapeHtml(title)}">${window.escapeHtml(title)}</div>
+        <div class="movie-time">${window.escapeHtml(startTimeStr)} - ${window.escapeHtml(endTimeStr)}</div>
     `;
     
     return block;

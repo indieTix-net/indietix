@@ -59,6 +59,9 @@ import {
 import pg from 'pg';
 
 import { normalizeToE164 } from 'sms-utils';
+// Database TLS (Aurora's certificate checked): the shared db-tls package
+// (security review 2026-12, finding 10).
+import { databaseSsl } from 'db-tls';
 
 const { Pool } = pg;
 
@@ -141,7 +144,7 @@ async function createClientPool(clientId) {
             database: clientId,
             user: creds.username,
             password: creds.password,
-            ssl: creds.ssl === 'true' ? { rejectUnauthorized: false } : false,
+            ssl: databaseSsl(creds),
             idleTimeoutMillis: 10000,
             max: 4
         });

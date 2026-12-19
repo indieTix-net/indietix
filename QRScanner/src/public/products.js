@@ -672,6 +672,18 @@ document.addEventListener('DOMContentLoaded', function() {
                 const customerPhoneNumber = product.CustomerPhoneNumber || product.customerPhoneNumber || product.PhoneNumber || product.phoneNumber || 'N/A';
                 
                 const customerName = `${customerFirstName} ${customerLastName}`.trim() || 'Unknown';
+                // ---- ESCAPED ROW VALUES ----
+                // Buyer and event text can hold anything a buyer typed; every
+                // value below goes into innerHTML or an attribute, so escape it
+                // once here (getAttribute gives the original text back).
+                const h = window.escapeHtml;
+                const esc = {
+                    id: h(id), qrCode: h(qrCode || ''), eventName: h(eventName), eventDate: h(eventDate),
+                    eventDetails: h(eventDetails), eventPrice: h(eventPrice), emailAddress: h(emailAddress),
+                    expirationDate: h(expirationDate), customerName: h(customerName),
+                    customerPhoneNumber: h(customerPhoneNumber), status: h(status)
+                };
+                // ---- END ESCAPED ROW VALUES ----
                 
                 // Create table row for desktop view
                 const row = document.createElement('tr');
@@ -679,14 +691,14 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (checkedIn) row.classList.add('row-checked-in');
                 
                 row.innerHTML = `
-                    <td data-column="event">${eventName}</td>
-                    <td data-column="date">${eventDate}</td>
-                    <td data-column="details">${eventDetails}</td>
-                    <td data-column="customer-name">${customerName}</td>
-                    <td data-column="email">${emailAddress || 'No Email'}</td>
-                    <td data-column="phone">${customerPhoneNumber}</td>
-                    <td data-column="price">${eventPrice}</td>
-                    <td data-column="expiration">${expirationDate}</td>
+                    <td data-column="event">${esc.eventName}</td>
+                    <td data-column="date">${esc.eventDate}</td>
+                    <td data-column="details">${esc.eventDetails}</td>
+                    <td data-column="customer-name">${esc.customerName}</td>
+                    <td data-column="email">${esc.emailAddress || 'No Email'}</td>
+                    <td data-column="phone">${esc.customerPhoneNumber}</td>
+                    <td data-column="price">${esc.eventPrice}</td>
+                    <td data-column="expiration">${esc.expirationDate}</td>
                     <td data-column="order-number">${orderCell(product.order)}</td>
                     <td class="action-cell">
                         ${refundNote || `<div class="dropdown">
@@ -697,43 +709,43 @@ document.addEventListener('DOMContentLoaded', function() {
                             <ul class="dropdown-menu action-dropdown-menu">
                                 <li><button class="dropdown-item action-dropdown-item action-checkin"
                                             data-action="checkin"
-                                            data-id="${id}"
-                                            data-qrcode="${qrCode || ''}"
-                                            data-name="${eventName}"
-                                            data-email="${emailAddress}"
-                                            data-customer="${customerName}"
-                                            data-phone="${customerPhoneNumber}"
+                                            data-id="${esc.id}"
+                                            data-qrcode="${esc.qrCode}"
+                                            data-name="${esc.eventName}"
+                                            data-email="${esc.emailAddress}"
+                                            data-customer="${esc.customerName}"
+                                            data-phone="${esc.customerPhoneNumber}"
                                             data-checked-in="${checkedIn}">
                                     ${checkedIn ? 'Check Out' : 'Check In'}
                                 </button></li>
                                 <li><button class="dropdown-item action-dropdown-item ${status === 'valid' ? 'action-refund-destructive' : 'action-refund-restore'}"
                                             data-action="refund"
-                                            data-id="${id}"
-                                            data-qrcode="${qrCode || ''}"
-                                            data-name="${eventName}"
-                                            data-customer="${customerName}"
-                                            data-status="${status}">
+                                            data-id="${esc.id}"
+                                            data-qrcode="${esc.qrCode}"
+                                            data-name="${esc.eventName}"
+                                            data-customer="${esc.customerName}"
+                                            data-status="${esc.status}">
                                     ${status === 'valid' ? 'Mark as Invalid' : 'Mark as Valid'}
                                 </button></li>
                                 ${status === 'valid' && !checkedIn ? `
                                 <li><button class="dropdown-item action-dropdown-item action-transfer"
                                             data-action="transfer"
-                                            data-id="${id}"
-                                            data-name="${eventName}"
-                                            data-customer="${customerName}">
+                                            data-id="${esc.id}"
+                                            data-name="${esc.eventName}"
+                                            data-customer="${esc.customerName}">
                                     Transfer Ticket
                                 </button></li>` : ''}
                                 <li><button class="dropdown-item action-dropdown-item action-view"
                                             data-action="view-ticket"
-                                            data-qrcode="${qrCode || ''}"
-                                            data-name="${eventName}">
+                                            data-qrcode="${esc.qrCode}"
+                                            data-name="${esc.eventName}">
                                     View Ticket
                                 </button></li>
                                 ${PRINT_AGENT_URL ? `
                                 <li><button class="dropdown-item action-dropdown-item action-print"
                                             data-action="print-ticket"
-                                            data-qrcode="${qrCode || ''}"
-                                            data-name="${eventName}">
+                                            data-qrcode="${esc.qrCode}"
+                                            data-name="${esc.eventName}">
                                     Print Ticket
                                 </button></li>` : ''}
                             </ul>
@@ -750,8 +762,8 @@ document.addEventListener('DOMContentLoaded', function() {
                 
                 card.innerHTML = `
                     <div class="card-header collapsed" onclick="toggleCardDetails('card-${index}')">
-                        <h5 data-column="event">${eventName}</h5>
-                        <div class="customer-name" data-column="customer-name">${customerName}</div>
+                        <h5 data-column="event">${esc.eventName}</h5>
+                        <div class="customer-name" data-column="customer-name">${esc.customerName}</div>
                         <div class="card-header-row">
                             <div></div>
                             <span class="card-collapse-icon">›</span>
@@ -761,22 +773,22 @@ document.addEventListener('DOMContentLoaded', function() {
                     <div class="card-details">
                         <dl>
                             <dt data-column="date">Date</dt>
-                            <dd data-column="date">${eventDate}</dd>
+                            <dd data-column="date">${esc.eventDate}</dd>
                             
                             <dt data-column="details">Details</dt>
-                            <dd data-column="details">${eventDetails}</dd>
+                            <dd data-column="details">${esc.eventDetails}</dd>
                             
                             <dt data-column="phone">Phone</dt>
-                            <dd data-column="phone">${customerPhoneNumber}</dd>
+                            <dd data-column="phone">${esc.customerPhoneNumber}</dd>
                             
                             <dt data-column="email">Email</dt>
-                            <dd data-column="email">${emailAddress || 'No Email'}</dd>
+                            <dd data-column="email">${esc.emailAddress || 'No Email'}</dd>
                             
                             <dt data-column="price">Price</dt>
-                            <dd data-column="price">${eventPrice}</dd>
+                            <dd data-column="price">${esc.eventPrice}</dd>
                             
                             <dt data-column="expiration">Expires</dt>
-                            <dd data-column="expiration">${expirationDate}</dd>
+                            <dd data-column="expiration">${esc.expirationDate}</dd>
 
                             <dt data-column="order-number">Order</dt>
                             <dd data-column="order-number">${orderCell(product.order)}</dd>
@@ -800,43 +812,43 @@ document.addEventListener('DOMContentLoaded', function() {
                                 <ul class="dropdown-menu action-dropdown-menu">
                                     <li><button class="dropdown-item action-dropdown-item action-checkin"
                                                 data-action="checkin"
-                                                data-id="${id}"
-                                                data-qrcode="${qrCode || ''}"
-                                                data-name="${eventName}"
-                                                data-email="${emailAddress}"
-                                                data-customer="${customerName}"
-                                                data-phone="${customerPhoneNumber}"
+                                                data-id="${esc.id}"
+                                                data-qrcode="${esc.qrCode}"
+                                                data-name="${esc.eventName}"
+                                                data-email="${esc.emailAddress}"
+                                                data-customer="${esc.customerName}"
+                                                data-phone="${esc.customerPhoneNumber}"
                                                 data-checked-in="${checkedIn}">
                                         ${checkedIn ? 'Check Out' : 'Check In'}
                                     </button></li>
                                     <li><button class="dropdown-item action-dropdown-item ${status === 'valid' ? 'action-refund-destructive' : 'action-refund-restore'}"
                                                 data-action="refund"
-                                                data-id="${id}"
-                                                data-qrcode="${qrCode || ''}"
-                                                data-name="${eventName}"
-                                                data-customer="${customerName}"
-                                                data-status="${status}">
+                                                data-id="${esc.id}"
+                                                data-qrcode="${esc.qrCode}"
+                                                data-name="${esc.eventName}"
+                                                data-customer="${esc.customerName}"
+                                                data-status="${esc.status}">
                                         ${status === 'valid' ? 'Mark as Invalid' : 'Mark as Valid'}
                                     </button></li>
                                     ${status === 'valid' && !checkedIn ? `
                                     <li><button class="dropdown-item action-dropdown-item action-transfer"
                                                 data-action="transfer"
-                                                data-id="${id}"
-                                                data-name="${eventName}"
-                                                data-customer="${customerName}">
+                                                data-id="${esc.id}"
+                                                data-name="${esc.eventName}"
+                                                data-customer="${esc.customerName}">
                                         Transfer Ticket
                                     </button></li>` : ''}
                                     <li><button class="dropdown-item action-dropdown-item action-view"
                                                 data-action="view-ticket"
-                                                data-qrcode="${qrCode || ''}"
-                                                data-name="${eventName}">
+                                                data-qrcode="${esc.qrCode}"
+                                                data-name="${esc.eventName}">
                                         View Ticket
                                     </button></li>
                                     ${PRINT_AGENT_URL ? `
                                     <li><button class="dropdown-item action-dropdown-item action-print"
                                                 data-action="print-ticket"
-                                                data-qrcode="${qrCode || ''}"
-                                                data-name="${eventName}">
+                                                data-qrcode="${esc.qrCode}"
+                                                data-name="${esc.eventName}">
                                         Print Ticket
                                     </button></li>` : ''}
                                 </ul>
@@ -919,13 +931,13 @@ document.addEventListener('DOMContentLoaded', function() {
             productsTableBody.innerHTML = `
                 <tr>
                     <td colspan="10" class="text-center text-danger">
-                        Error loading events: ${error.message}. Please try again.
+                        Error loading events: ${window.escapeHtml(error.message)}. Please try again.
                     </td>
                 </tr>
             `;
             mobileCardsContainer.innerHTML = `
                 <div class="alert alert-danger">
-                    Error loading events: ${error.message}. Please try again.
+                    Error loading events: ${window.escapeHtml(error.message)}. Please try again.
                 </div>
             `;
         });

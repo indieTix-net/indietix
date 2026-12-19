@@ -65,7 +65,7 @@
     // where unescaped quotes are harmless; here they'd break out of the
     // value="..." delimiter.
     function escapeAttr(str) {
-        return (str || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+        return window.escapeHtml(str || '');
     }
 
     // =====================================================
@@ -354,9 +354,7 @@
     }
 
     function escapeHtml(str) {
-        const div = document.createElement('div');
-        div.textContent = str || '';
-        return div.innerHTML;
+        return window.escapeHtml(str || '');
     }
 
     // Card-level "Delete Schedule" -- removes every channel's schedule for
@@ -385,18 +383,22 @@
     function renderMarketingItems() {
         const container = document.getElementById('marketing-items-container');
         container.innerHTML = marketingItems.map(item => {
-            const safeName = escapeHtml(item.name).replace(/'/g, "&#39;");
+            // Inside onclick="...", HTML entities are decoded before the JS runs,
+            // so each value goes in as a JSON string literal, then attribute-escaped.
+            const jsArg = (value) => escapeAttr(JSON.stringify(String(value ?? '')));
+            const safeName = jsArg(item.name);
+            const safeId = jsArg(item.squareItemId);
             const deleteBtn = item.hasSchedule
-                ? `<button type="button" class="btn btn-outline-danger btn-sm ms-1" onclick="MarketingPage.deleteItemSchedule('${escapeHtml(item.squareItemId)}', '${safeName}')">Delete Schedule</button>`
+                ? `<button type="button" class="btn btn-outline-danger btn-sm ms-1" onclick="MarketingPage.deleteItemSchedule(${safeId}, ${safeName})">Delete Schedule</button>`
                 : '';
             return `
-            <div class="skeleton-key-card" id="item-card-${escapeHtml(item.squareItemId)}">
+            <div class="skeleton-key-card" id="item-card-${escapeAttr(item.squareItemId)}">
                 <div class="skeleton-key-header">
                     <div class="skeleton-key-info">
                         <h6>${escapeHtml(item.name)}</h6>
                     </div>
                     <div class="skeleton-key-actions">
-                        <button type="button" class="btn btn-outline-primary btn-sm" onclick="MarketingPage.openScheduleModal('${escapeHtml(item.squareItemId)}', '${safeName}')">
+                        <button type="button" class="btn btn-outline-primary btn-sm" onclick="MarketingPage.openScheduleModal(${safeId}, ${safeName})">
                             Edit Schedule
                         </button>
                         ${deleteBtn}
@@ -414,8 +416,8 @@
     function offsetRowHtml(offset) {
         return `
             <div class="offset-row">
-                <input type="number" class="form-control form-control-sm offset-days" value="${offset ? offset.daysFromAnchor : 0}" placeholder="Days from opening">
-                <input type="time" class="form-control form-control-sm offset-time" value="${offset ? offset.time : '11:30'}">
+                <input type="number" class="form-control form-control-sm offset-days" value="${offset ? escapeAttr(String(offset.daysFromAnchor)) : 0}" placeholder="Days from opening">
+                <input type="time" class="form-control form-control-sm offset-time" value="${offset ? escapeAttr(String(offset.time)) : '11:30'}">
                 <span class="offset-preview-date text-muted small"></span>
                 <button type="button" class="btn btn-sm btn-outline-danger" onclick="this.parentElement.remove()">&times;</button>
             </div>

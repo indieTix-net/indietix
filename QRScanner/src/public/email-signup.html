@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' https: data: blob: http://localhost:*; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://cdn.sheetjs.com; style-src 'self' 'unsafe-inline' https:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Join our email list</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
@@ -38,8 +39,8 @@
         <!-- State: SUCCESS -->
         <div id="state-success" class="d-none text-center py-4">
             <div class="alert alert-success">
-                <h5 class="alert-heading">You're on the list!</h5>
-                <p class="mb-0">We'll let you know what's playing. Every email includes a one-click unsubscribe link.</p>
+                <h5 class="alert-heading" id="success-heading">Check your email</h5>
+                <p class="mb-0" id="success-text">We sent you a link. Open it to confirm, and you're on the list. Every email includes a one-click unsubscribe link.</p>
             </div>
         </div>
 

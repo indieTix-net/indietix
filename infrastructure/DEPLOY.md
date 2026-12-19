@@ -36,6 +36,7 @@ The user deploys exclusively via the AWS Console/CLI by hand, never `serverless 
 | `deploy-dev <repo>` | Same build as `deploy` (same `FILES` list, same lint-before-build) but shipped to that repo's sandbox Lambda in the separate dev/test AWS account + region (`DEV_PROFILE`/`DEV_REGION` in `deploy.config.sh`) instead of production — see this repo's SAM templates (siblings of this file) for what provisioned those sandbox stacks. No confirmation prompt; the point is fast iteration, and production stays the only place that pauses to ask. Shows the diff vs. what's currently in the sandbox purely for visibility. |
 | `deploy-layer <repo>` | Rebuilds that repo's Lambda layer from its `package.json` (`npm install --omit=dev --os=linux --cpu=x64 --libc=glibc` — the exact flags needed to get Linux binaries on a Mac; the deprecated `--platform`/`--arch` flags are silently ignored by npm 11 and will grab the wrong binary), prunes sharp's unused musl/wasm32 variants (see below), zips, and publishes a new layer version. **Does not attach it** — that's a separate explicit step. |
 | `attach-layer <repo>` | Attaches the latest published layer version to that repo's function, explicitly preserving any other already-attached layers (e.g. `LambdaInsightsExtension`) that don't match this layer's name. |
+| `deploy-layer shared-layer` / `attach-layer shared-layer-<repo>` | The shared `indietixShared` layer (sms-utils, ticket-pdf-lib, square-api-lib, db-tls): publish once, then attach per function. Attaching replaces the old `smsUtils`/`ticketPdfLib`/`squareApiLib` layers. See `shared-layer/README.md`. |
 | `static-diff` | Compares every file in `QRScanner/src/public/` against what's actually live in the static-site S3 bucket (`STATIC_BUCKET` in `deploy.config.sh`). |
 | `lint-static` | Just the static-site half of `lint` — verifies every local `<script src>`/`<link href>` in `QRScanner/src/public/*.html` resolves to a file that exists. |
 | `static-push <filename>` | Pushes one specific static file to S3 (correct `Content-Type` inferred from extension) and invalidates its CloudFront path. |
@@ -97,6 +98,17 @@ aws cloudformation deploy --region us-east-1 --stack-name indietix-prod-api-edge
   --template-file api-edge/template.yaml \
   --parameter-overrides EnvPrefix=indietix-prod ApiOriginDomain=<Function URL host>
 ```
+
+## Which sites may call the API (CORS)
+
+QRScanner answers CORS itself (`app.mjs`, "CORS"): browser calls are allowed only from `CORS_ALLOWED_ORIGINS` (comma-separated, e.g. `https://dyme6dznlnzgk.cloudfront.net`) and from `https://<name>.<VENUE_SITE_DOMAIN>`; the Public API (`/v1`) and installs with neither variable set allow any site. `bootstrap.sh` sets `CORS_ALLOWED_ORIGINS` to the environment's static site. The Function URL must have no CORS setting of its own (the template has none), or Lambda answers preflights for every site. Production rollout: merge `CORS_ALLOWED_ORIGINS=https://dyme6dznlnzgk.cloudfront.net` into QRScanner's env (keeping every other variable), deploy, then clear the Function URL's CORS (`aws lambda update-function-url-config --function-name QRScanner --region us-east-2 --cors '{}'`); revert = put back `AllowOrigins/Methods/Headers ["*"]`.
+## Database connections (TLS)
+
+Every function connects to Aurora with TLS and checks its certificate (the shared `db-tls` package, in the `indietixShared` layer; see `db-tls/README.md`), using the Amazon certificate authorities that Lambda's Node runtime ships at `/var/runtime/ca-cert.pem` (RDS's regional roots included; checked for Node 22). TLS is always on for an `*.rds.amazonaws.com` host, whatever the secret's `ssl` flag says. Liberty Hall's secret has no `ssl` key, so until this ships its connections are unencrypted inside the VPC. Emergency switch: set `DB_TLS_VERIFY=false` on a function (merge into its env) to keep encryption but skip the certificate check.
+
+## Production roles (`prod-roles/`)
+
+One narrow IAM role per function, switched one function at a time. Steps in `prod-roles/README.md`.
 
 ## Support inbox (`support/`, `support/template.yaml`)
 

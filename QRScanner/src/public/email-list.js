@@ -13,9 +13,7 @@
     }
 
     function escapeHtml(str) {
-        const div = document.createElement('div');
-        div.textContent = str || '';
-        return div.innerHTML;
+        return window.escapeHtml(str); // shared helper in auth-helper.js (quotes too)
     }
 
     async function loadEmailContacts() {
