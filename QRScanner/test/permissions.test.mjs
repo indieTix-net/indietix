@@ -157,11 +157,25 @@ test('GET /api/client/ui-config: returns only the non-sensitive keys', async () 
 });
 
 test('PUT /api/client: the client login can still change the client secret', async () => {
-  const { status } = await ctx.request('PUT', '/api/client', {
+  const { status, json } = await ctx.request('PUT', '/api/client', {
     token: ctx.clientToken,
     body: { contactName: 'Owner', clientEmail: 'owner@example.com', clientSecret: 'a-new-master-secret' }
   });
   assert.equal(status, 200);
+  ctx.clientToken = json.token; // the old one stopped working (LIVE LOGIN CHECK)
+});
+
+// Security review 2026-12, finding 7: the old token stops working; the
+// response's new one keeps the owner logged in.
+test('PUT /api/client: a new main password ends older logins and returns a fresh token', async () => {
+  const { json } = await ctx.request('PUT', '/api/client', {
+    token: ctx.clientToken,
+    body: { contactName: 'Owner', clientEmail: 'owner@example.com', clientSecret: 'another-master-secret' }
+  });
+  assert.ok(json.token);
+  assert.equal((await ctx.request('GET', '/api/client', { token: ctx.clientToken })).status, 401);
+  assert.equal((await ctx.request('GET', '/api/client', { token: json.token })).status, 200);
+  ctx.clientToken = json.token; // later tests in this file use it
 });
 
 // ---- Data filters on single-ticket routes ----

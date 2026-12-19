@@ -15,7 +15,7 @@ import AWS from 'aws-sdk';
 import { mockClient } from 'aws-sdk-client-mock';
 import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
 import { setupTestDatabase, teardownTestDatabase } from 'test-db-harness';
-import { createDatabaseObjects } from '../../../clientSetup-Teardown/src/index.js';
+import { createDatabaseObjects, INSIGHTS_READER_SQL } from '../../../clientSetup-Teardown/src/index.js';
 import { createRequire } from 'node:module';
 
 // sms-utils is an external sibling package (symlinked into node_modules)
@@ -390,11 +390,13 @@ export async function startTestServer(opts = {}) {
      VALUES ($1, $2, 'Test Contact', 'contact@example.com', $3)`,
     [clientId, hashedClientSecret, JSON.stringify(configuration)]
   );
+  // Insights' read-only login, as onboarding makes it (INSIGHTS READ-ONLY LOGIN)
+  if (!opts.noInsightsReader) await pgClient.query(INSIGHTS_READER_SQL);
 
   // Dynamic import AFTER Secrets Manager is mocked and the DB exists --
   // app.mjs reads globalConfig.ENV_TYPE at module scope on first import,
   // and every route needs the mock already armed.
-  const { default: app } = await import('../../src/app.mjs');
+  const { default: app, sessionFingerprint } = await import('../../src/app.mjs');
 
   const server = await new Promise((resolve) => {
     const s = app.listen(0, () => resolve(s));
@@ -402,8 +404,11 @@ export async function startTestServer(opts = {}) {
   const port = server.address().port;
   const baseUrl = `http://127.0.0.1:${port}`;
 
+  // Tokens carry "sv", the fingerprint of the login's password hash
+  // (requireAuth's LIVE LOGIN CHECK), like real login tokens.
   function signToken(payload, { expiresIn = '24h' } = {}) {
-    return jwt.sign({ username: clientId, dbName: clientId, ...payload }, JWT_SECRET, { expiresIn });
+    const sv = payload.userType === 'client' ? sessionFingerprint(hashedClientSecret) : undefined;
+    return jwt.sign({ username: clientId, dbName: clientId, sv, ...payload }, JWT_SECRET, { expiresIn });
   }
 
   const clientToken = signToken({ userType: 'client' });
@@ -435,7 +440,7 @@ export async function startTestServer(opts = {}) {
         JSON.stringify(dataFilter || { datafilters: [] })]
     );
     const userId = result.rows[0].ID;
-    const token = signToken({ userType: 'user', userId, permissions: permissions || { view: true, edit: true, checkIn: true, marketing: false, admin: false }, dataFilter: dataFilter || { datafilters: [] } });
+    const token = signToken({ userType: 'user', userId, sv: sessionFingerprint(hashed), permissions: permissions || { view: true, edit: true, checkIn: true, marketing: false, admin: false }, dataFilter: dataFilter || { datafilters: [] } });
     return { id: userId, token };
   }
 
