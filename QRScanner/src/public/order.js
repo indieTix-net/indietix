@@ -119,6 +119,7 @@ const refundModalFeeAmount = document.getElementById('refund-modal-fee-amount');
 const refundModalIncludeFees = document.getElementById('refund-modal-include-fees');
 const refundModalPaymentId = document.getElementById('refund-modal-payment-id');
 const refundModalTicketsList = document.getElementById('refund-modal-tickets-list');
+const refundModalTicketSummary = document.getElementById('refund-modal-ticket-summary');
 const refundProcessedBySelect = document.getElementById('refund-processed-by');
 const refundReasonTextarea = document.getElementById('refund-reason');
 const confirmRefundOrderButton = document.getElementById('confirm-refund-order');
@@ -152,6 +153,9 @@ let currentEditOrderId = null;
 let currentRefundOrderId = null;
 let currentRefundPaymentId = null;
 let currentRefundOrderTotalCents = 0;
+let currentRefundFeeCents = 0;
+// The order's valid tickets in the refund window: [{ id, priceCents }] (null until loaded)
+let currentRefundTickets = null;
 let currentCancelOrderId = null;
 let currentDeleteOrderId = null;
 let userNames = []; // Will be loaded from configuration
@@ -584,6 +588,41 @@ function refundDefaultCents(totalCents, feeCents, includeFees) {
 }
 // ---- END REFUND WITHOUT FEES ----
 
+// ---- REFUND AMOUNT FOLLOWS TICKETS ----
+// The amount box follows the checked tickets (2026-12-19: order 4560 refunded
+// $37.50, all three tickets' worth, with one ticket left unchecked, so the box
+// office report still counted it as sold). Every valid ticket checked: the
+// whole order as before (order total minus the fee, or with it). Some
+// checked: those tickets' prices, plus their share of the fee when "Also
+// refund the fee" is ticked. Tickets not loaded: the old default.
+// tickets: [{ priceCents, checked }]
+function refundCentsForTickets(totalCents, feeCents, includeFees, tickets) {
+    const all = refundDefaultCents(totalCents, feeCents, includeFees);
+    if (!Array.isArray(tickets) || tickets.length === 0) return all;
+    const checked = tickets.filter(t => t.checked);
+    if (checked.length === tickets.length) return all;
+    const checkedCents = checked.reduce((sum, t) => sum + t.priceCents, 0);
+    const allTicketCents = tickets.reduce((sum, t) => sum + t.priceCents, 0);
+    const feeShare = includeFees && feeCents && allTicketCents ? Math.round(feeCents * checkedCents / allTicketCents) : 0;
+    return Math.min(totalCents, checkedCents + feeShare);
+}
+
+// A plain-language warning when the amount doesn't match the checked
+// tickets; null when it does (or the tickets couldn't be loaded).
+function refundMismatchWarning(amountCents, expectedCents, tickets, money) {
+    if (!Array.isArray(tickets) || tickets.length === 0) return null;
+    const checked = tickets.filter(t => t.checked).length;
+    if (checked === 0) {
+        return `No tickets are checked, so ${money(amountCents)} goes back and all ${tickets.length} ticket${tickets.length === 1 ? '' : 's'} stay valid (and keep counting as sold).`;
+    }
+    if (amountCents === expectedCents) return null;
+    const what = `${checked} of ${tickets.length} ticket${tickets.length === 1 ? '' : 's'} checked come to ${money(expectedCents)}`;
+    return amountCents > expectedCents
+        ? `You're refunding ${money(amountCents)}, but the ${what}. The extra ${money(amountCents - expectedCents)} goes back without cancelling a ticket, and unchecked tickets keep counting as sold.`
+        : `You're refunding ${money(amountCents)}, but the ${what}. The checked tickets will be cancelled for ${money(expectedCents - amountCents)} less than they cost.`;
+}
+// ---- END REFUND AMOUNT FOLLOWS TICKETS ----
+
 // Function to handle refund order clicks
 function handleRefundOrderClick(orderId, orderID, customerName, emailAddress, orderMetaData) {
     // Extract payment_id from OrderMetaData
@@ -617,10 +656,11 @@ function handleRefundOrderClick(orderId, orderID, customerName, emailAddress, or
     refundModalFeeNames.textContent = fees.names.length ? fees.names.join(', ') : 'a service charge';
     refundModalFeeAmount.textContent = formatAmount(feeCents);
     refundModalIncludeFees.checked = false;
-    refundModalIncludeFees.onchange = () => {
-        refundModalAmountInput.value = (refundDefaultCents(amount, feeCents, refundModalIncludeFees.checked) / 100).toFixed(2);
-    };
+    currentRefundFeeCents = feeCents;
+    currentRefundTickets = null;
+    refundModalIncludeFees.onchange = updateRefundAmountFromTickets;
     refundModalAmountInput.value = (refundDefaultCents(amount, feeCents, false) / 100).toFixed(2);
+    refundModalTicketSummary.textContent = '';
     refundModalAmountInput.max = (amount / 100).toFixed(2);
 
     // Clear form fields
@@ -636,6 +676,32 @@ function handleRefundOrderClick(orderId, orderID, customerName, emailAddress, or
 // invalidate. All valid tickets are checked by default (matches the old
 // "refund invalidates everything" behavior); staff can uncheck any they
 // don't want touched.
+// The checked tickets as refundCentsForTickets wants them (null = not loaded)
+function refundTicketSelection() {
+    if (!currentRefundTickets) return null;
+    return currentRefundTickets.map(t => ({
+        priceCents: t.priceCents,
+        checked: Boolean(refundModalTicketsList.querySelector(`#refund-ticket-${t.id}`)?.checked)
+    }));
+}
+function expectedRefundCents() {
+    return refundCentsForTickets(currentRefundOrderTotalCents, currentRefundFeeCents, refundModalIncludeFees.checked, refundTicketSelection());
+}
+// Ticking tickets or the fee box resets the amount to match; staff can still
+// type a different amount (and are asked to confirm it).
+function updateRefundAmountFromTickets() {
+    refundModalAmountInput.value = (expectedRefundCents() / 100).toFixed(2);
+    const selection = refundTicketSelection();
+    if (selection && selection.length) {
+        const checked = selection.filter(t => t.checked).length;
+        refundModalTicketSummary.textContent = checked === selection.length
+            ? `All ${selection.length} ticket${selection.length === 1 ? '' : 's'} checked.`
+            : `${checked} of ${selection.length} tickets checked: the amount is just ${checked === 1 ? 'that ticket' : 'those tickets'}.`;
+    } else {
+        refundModalTicketSummary.textContent = '';
+    }
+}
+
 function loadRefundTicketsChecklist(orderId) {
     refundModalTicketsList.innerHTML = '<div class="text-muted small">Loading tickets...</div>';
 
@@ -651,6 +717,7 @@ function loadRefundTicketsChecklist(orderId) {
             refundModalTicketsList.innerHTML = '<div class="text-muted small">No valid tickets found on this order.</div>';
             return;
         }
+        currentRefundTickets = tickets.map(t => ({ id: Number(t.ID), priceCents: Math.round((parseFloat(t.ProductPrice) || 0) * 100) }));
 
         refundModalTicketsList.innerHTML = tickets.map(ticket => {
             const label = [ticket.ProductName, ticket.ProductSeatCode].filter(Boolean).join(' — ');
@@ -665,6 +732,8 @@ function loadRefundTicketsChecklist(orderId) {
                 </div>
             `;
         }).join('');
+        refundModalTicketsList.onchange = updateRefundAmountFromTickets;
+        updateRefundAmountFromTickets();
     })
     .catch(error => {
         console.error('Error loading tickets for refund:', error);
@@ -1389,7 +1458,7 @@ confirmEditOrderButton.addEventListener('click', function() {
 });
 
 // Confirm refund order button click
-confirmRefundOrderButton.addEventListener('click', function() {
+confirmRefundOrderButton.addEventListener('click', async function() {
     if (!currentRefundOrderId || !currentRefundPaymentId) {
         UIDialogs.showMessage({ type: 'error', title: "Couldn't refund order", message: 'The order or payment details are missing. Reload the page and try again.' });
         return;
@@ -1428,6 +1497,18 @@ confirmRefundOrderButton.addEventListener('click', function() {
     const ticketIds = Array.from(
         refundModalTicketsList.querySelectorAll('.refund-ticket-checkbox:checked')
     ).map(el => parseInt(el.value, 10));
+
+    // An amount that doesn't match the checked tickets needs a second look
+    const mismatch = refundMismatchWarning(refundAmountCents, expectedRefundCents(), refundTicketSelection(), formatAmount);
+    if (mismatch && !(await UIDialogs.showConfirm({
+        title: "The amount doesn't match the tickets",
+        message: mismatch,
+        confirmText: `Refund ${formatAmount(refundAmountCents)} anyway`,
+        cancelText: 'Go back',
+        danger: true
+    }))) {
+        return;
+    }
 
     console.log("Processing refund for order ID:", currentRefundOrderId, "payment ID:", currentRefundPaymentId);
     console.log("Refunded by:", refundedBy, "Reason:", refundReason, "Amount (cents):", refundAmountCents, "Ticket IDs:", ticketIds);
