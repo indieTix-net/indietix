@@ -6,7 +6,6 @@ import bodyParser from 'body-parser';
 import pkg from 'pg';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import AWS from 'aws-sdk';
 import { SecretsManagerClient, GetSecretValueCommand, PutSecretValueCommand, CreateSecretCommand, ListSecretsCommand } from '@aws-sdk/client-secrets-manager';
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import { CloudWatchClient, DescribeAlarmsCommand } from '@aws-sdk/client-cloudwatch';
@@ -40,9 +39,10 @@ import { sendSms, buildMessageBody, normalizeToE164, maskForDisplay } from 'sms-
 // its own original copy of this logic for every real order.
 import { generateQRCode, renderTicketPdf } from 'ticket-pdf-lib';
 import * as squareApi from 'square-api-lib';
+// S3 and SES on AWS SDK v3, with v2's call shapes (see the file)
+import { s3, ses } from './utils/aws-clients.mjs';
 
 
-const ses = new AWS.SES();
 const { Pool } = pkg;
 // ---- SQUARE API ----
 // Every Square API call goes through the shared square-api-lib (squareFetch,
@@ -71,12 +71,6 @@ let globalConfig = {
   AWS_REGION: process.env.AWS_REGION
 };
 
-// Configure AWS SDK with default region (will be updated from client config)
-AWS.config.update({
-  region: globalConfig.AWS_REGION
-});
-
-const s3 = new AWS.S3();
 const secretsClient = new SecretsManagerClient({ region: process.env.AWS_REGION });
 
 /**
@@ -5037,7 +5031,7 @@ async function sendEmailWithMultipleAttachments(sender, recipient, subject, body
     });
   });
 
-  // Use AWS v2 SES
+  // SES (utils/aws-clients.mjs)
   const result = await ses.sendRawEmail({
     RawMessage: { Data: mimeMessage }
   }).promise();
@@ -5053,7 +5047,7 @@ async function getS3FileContent(bucketName, key) {
   };
   
   const response = await s3.getObject(params).promise();
-  return response.Body; // AWS v2 returns Buffer directly
+  return response.Body; // a Buffer (utils/aws-clients.mjs)
 }
 
 // Edit order endpoint

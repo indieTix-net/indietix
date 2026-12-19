@@ -11,7 +11,7 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import pg from 'pg';
-import AWS from 'aws-sdk';
+import { s3 as appS3, ses as appSes } from '../../src/utils/aws-clients.mjs';
 import { mockClient } from 'aws-sdk-client-mock';
 import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
 import { setupTestDatabase, teardownTestDatabase } from 'test-db-harness';
@@ -288,23 +288,24 @@ function patchAwsV2() {
   if (v2Patched) return;
   v2Patched = true;
 
+  // QRScanner's S3/SES objects (utils/aws-clients.mjs) keep AWS SDK v2's
+  // call shapes over v3; the tests swap their methods for the handlers.
   for (const method of Object.keys(defaultS3Handlers())) {
-    AWS.S3.prototype[method] = function (...args) {
+    appS3[method] = function (...args) {
       const result = s3Handlers[method](...args);
       return { promise: () => Promise.resolve(result).then(r => r) };
     };
   }
-  // getSignedUrlPromise is itself already a promise-returning method (no
-  // .promise() wrapper) on the real SDK -- match that shape exactly.
-  // createPresignedPost is callback-style on the real SDK.
-  AWS.S3.prototype.createPresignedPost = function (params, callback) {
+  // getSignedUrlPromise returns a promise itself (no .promise() wrapper);
+  // createPresignedPost is callback-style.
+  appS3.createPresignedPost = function (params, callback) {
     Promise.resolve(s3Handlers.createPresignedPost(params)).then(data => callback(null, data), error => callback(error));
   };
-  AWS.S3.prototype.getSignedUrlPromise = function (operation, params) {
+  appS3.getSignedUrlPromise = function (operation, params) {
     return Promise.resolve(s3Handlers.getSignedUrlPromise(operation, params));
   };
 
-  AWS.SES.prototype.sendRawEmail = function (...args) {
+  appSes.sendRawEmail = function (...args) {
     const result = sesHandlers.sendRawEmail(...args);
     return { promise: () => Promise.resolve(result).then(r => r) };
   };
