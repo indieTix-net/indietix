@@ -415,6 +415,16 @@ set_static_site_bucket() {
     [ "$(merge_lambda_env "${ENV_PREFIX}-${suffix}" "{\"STATIC_SITE_BUCKET\": \"$bucket\"}")" = "changed" ] \
       && echo "  ${ENV_PREFIX}-${suffix}: venue logos in $bucket"
   done
+  # Only this environment's static site may call QRScanner from a browser
+  # (app.mjs "CORS"; venue addresses under VENUE_SITE_DOMAIN are allowed too)
+  local origins domain
+  domain="$(stack_output static-site DistributionDomainName)"
+  origins="https://$domain"
+  [ -n "${STATIC_SITE_DOMAIN:-}" ] && [ "$STATIC_SITE_DOMAIN" != "$domain" ] && origins="$origins,https://$STATIC_SITE_DOMAIN"
+  if [ -n "$domain" ]; then
+    [ "$(merge_lambda_env "${ENV_PREFIX}-qrscanner" "{\"CORS_ALLOWED_ORIGINS\": \"$origins\"}")" = "changed" ] \
+      && echo "  ${ENV_PREFIX}-qrscanner: browser calls allowed from $origins"
+  fi
   # Venues' own web addresses (QRScanner's VENUE WEB ADDRESS) live in the same bucket
   if [ -n "${VENUE_SITE_DOMAIN:-}" ]; then
     [ "$(merge_lambda_env "${ENV_PREFIX}-qrscanner" "{\"VENUE_SITE_DOMAIN\": \"$VENUE_SITE_DOMAIN\"}")" = "changed" ] \

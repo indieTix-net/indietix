@@ -98,6 +98,10 @@ aws cloudformation deploy --region us-east-1 --stack-name indietix-prod-api-edge
   --parameter-overrides EnvPrefix=indietix-prod ApiOriginDomain=<Function URL host>
 ```
 
+## Which sites may call the API (CORS)
+
+QRScanner answers CORS itself (`app.mjs`, "CORS"): browser calls are allowed only from `CORS_ALLOWED_ORIGINS` (comma-separated, e.g. `https://dyme6dznlnzgk.cloudfront.net`) and from `https://<name>.<VENUE_SITE_DOMAIN>`; the Public API (`/v1`) and installs with neither variable set allow any site. `bootstrap.sh` sets `CORS_ALLOWED_ORIGINS` to the environment's static site. The Function URL must have no CORS setting of its own (the template has none), or Lambda answers preflights for every site. Production rollout: merge `CORS_ALLOWED_ORIGINS=https://dyme6dznlnzgk.cloudfront.net` into QRScanner's env (keeping every other variable), deploy, then clear the Function URL's CORS (`aws lambda update-function-url-config --function-name qrscanner --region us-east-1 --cors '{}'`); revert = put back `AllowOrigins/Methods/Headers ["*"]`.
+
 ## Support inbox (`support/`, `support/template.yaml`)
 
 Email to support@indietix.net gets filed under a ticket and a drafted reply; a person reviews, edits and sends every reply from the local inbox (`./support.sh`). Nothing is sent automatically, and the existing forwarding of support@ to Gmail is unchanged.

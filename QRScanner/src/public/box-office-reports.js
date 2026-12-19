@@ -14,9 +14,7 @@
     let lastDownload = null;
 
     function escapeHtml(str) {
-        const div = document.createElement('div');
-        div.textContent = str == null ? '' : String(str);
-        return div.innerHTML;
+        return window.escapeHtml(str); // shared helper in auth-helper.js (quotes too)
     }
 
     // Report dates are the venue's (Chicago) calendar days, not the browser's.

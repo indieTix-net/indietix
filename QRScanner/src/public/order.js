@@ -658,9 +658,9 @@ function loadRefundTicketsChecklist(orderId) {
             return `
                 <div class="form-check">
                     <input class="form-check-input refund-ticket-checkbox" type="checkbox"
-                           value="${ticket.ID}" id="refund-ticket-${ticket.ID}" checked>
-                    <label class="form-check-label" for="refund-ticket-${ticket.ID}">
-                        ${label || ticket.QRCode}${price}
+                           value="${window.escapeHtml(ticket.ID)}" id="refund-ticket-${window.escapeHtml(ticket.ID)}" checked>
+                    <label class="form-check-label" for="refund-ticket-${window.escapeHtml(ticket.ID)}">
+                        ${window.escapeHtml(label || ticket.QRCode)}${price}
                     </label>
                 </div>
             `;
@@ -953,6 +953,17 @@ async function handlePrintOrderTicketsClick(orderId, orderID) {
                 const noActionsNote = orderRefundNote(orderMetaData) || '<em>No actions available</em>';
                 
                 const customerName = `${firstName} ${lastName}`.trim() || 'Unknown';
+                // ---- ESCAPED ROW VALUES ----
+                // Buyer text can hold anything a buyer typed; every value below
+                // goes into innerHTML or an attribute (getAttribute gives the
+                // original text back).
+                const h = window.escapeHtml;
+                const esc = {
+                    id: h(id), orderID: h(orderID), customerName: h(customerName), emailAddress: h(emailAddress),
+                    phoneNumber: h(phoneNumber), firstName: h(firstName), lastName: h(lastName),
+                    status: h(status), statusClass: h(status.toLowerCase()), createdDate: h(createdDate)
+                };
+                // ---- END ESCAPED ROW VALUES ----
                 
                 // Extract total amount from OrderMetaData
                 const totalAmount = extractAmount(orderMetaData);
@@ -975,15 +986,15 @@ async function handlePrintOrderTicketsClick(orderId, orderID) {
                	row.innerHTML = `
     <td class="column-cell" data-column="order-id">${orderNumberLink(id, orderID)}</td>
     <td class="column-cell" data-column="created-date">${formatDate(createdDate)}</td>
-    <td class="column-cell" data-column="customer-name">${customerName}</td>
-    <td class="column-cell" data-column="email">${emailAddress}</td>
-    <td class="column-cell" data-column="phone">${phoneNumber}</td>
+    <td class="column-cell" data-column="customer-name">${esc.customerName}</td>
+    <td class="column-cell" data-column="email">${esc.emailAddress}</td>
+    <td class="column-cell" data-column="phone">${esc.phoneNumber}</td>
     <td class="column-cell" data-column="status">
-        <span class="status-badge status-${status.toLowerCase()}">${status}</span>
+        <span class="status-badge status-${esc.statusClass}">${esc.status}</span>
     </td>
     <td class="column-cell" data-column="last-edited">${formatDate(lastEditedDate)}</td>
     <td class="column-cell" data-column="total-amount">${formattedTotal}</td>
-    <td class="column-cell" data-column="order-details">${orderDetails}</td>
+    <td class="column-cell" data-column="order-details">${h(orderDetails)}</td>
     <td class="action-cell">
         ${status === 'Valid' ? `
         <div class="dropdown">
@@ -994,54 +1005,54 @@ async function handlePrintOrderTicketsClick(orderId, orderID) {
             <ul class="dropdown-menu action-dropdown-menu">
                 <li><button class="dropdown-item action-dropdown-item action-resend"
                             data-action="resend-email"
-                            data-id="${id}"
-                            data-order-id="${orderID}"
-                            data-customer-name="${customerName}"
-                            data-email="${emailAddress}"
-                            data-phone="${phoneNumber}"
-                            data-created-date="${createdDate}">
+                            data-id="${esc.id}"
+                            data-order-id="${esc.orderID}"
+                            data-customer-name="${esc.customerName}"
+                            data-email="${esc.emailAddress}"
+                            data-phone="${esc.phoneNumber}"
+                            data-created-date="${esc.createdDate}">
                     Resend Email
                 </button></li>
                 ${PRINT_AGENT_URL ? `
                 <li><button class="dropdown-item action-dropdown-item action-print"
                             data-action="print-order-tickets"
-                            data-id="${id}"
-                            data-order-id="${orderID}">
+                            data-id="${esc.id}"
+                            data-order-id="${esc.orderID}">
                     Print Tickets
                 </button></li>` : ''}
                 <li><button class="dropdown-item action-dropdown-item action-edit"
                             data-action="edit-order"
-                            data-id="${id}"
-                            data-order-id="${orderID}"
-                            data-first-name="${firstName}"
-                            data-last-name="${lastName}"
-                            data-phone="${phoneNumber}"
-                            data-email="${emailAddress}">
+                            data-id="${esc.id}"
+                            data-order-id="${esc.orderID}"
+                            data-first-name="${esc.firstName}"
+                            data-last-name="${esc.lastName}"
+                            data-phone="${esc.phoneNumber}"
+                            data-email="${esc.emailAddress}">
                     Edit Order
                 </button></li>
                 <li><button class="dropdown-item action-dropdown-item action-refund"
                             data-action="refund-order"
-                            data-id="${id}"
-                            data-order-id="${orderID}"
-                            data-customer-name="${customerName}"
-                            data-email="${emailAddress}"
-                            data-order-metadata='${JSON.stringify(orderMetaData || {})}'>
+                            data-id="${esc.id}"
+                            data-order-id="${esc.orderID}"
+                            data-customer-name="${esc.customerName}"
+                            data-email="${esc.emailAddress}"
+                            data-order-metadata="${h(JSON.stringify(orderMetaData || {}))}">
                     Refund Order
                 </button></li>
                 <li><button class="dropdown-item action-dropdown-item action-cancel"
                             data-action="cancel-order"
-                            data-id="${id}"
-                            data-order-id="${orderID}"
-                            data-customer-name="${customerName}"
-                            data-email="${emailAddress}">
+                            data-id="${esc.id}"
+                            data-order-id="${esc.orderID}"
+                            data-customer-name="${esc.customerName}"
+                            data-email="${esc.emailAddress}">
                     Cancel Order
                 </button></li>
                 <li><button class="dropdown-item action-dropdown-item action-delete"
                             data-action="delete-order"
-                            data-id="${id}"
-                            data-order-id="${orderID}"
-                            data-customer-name="${customerName}"
-                            data-email="${emailAddress}">
+                            data-id="${esc.id}"
+                            data-order-id="${esc.orderID}"
+                            data-customer-name="${esc.customerName}"
+                            data-email="${esc.emailAddress}">
                     Delete Order
                 </button></li>
             </ul>
@@ -1055,7 +1066,7 @@ async function handlePrintOrderTicketsClick(orderId, orderID) {
 `;
 
                 // Row color coding by status
-                row.classList.add(`row-status-${status.toLowerCase()}`);
+                row.classList.add(`row-status-${status.toLowerCase().replace(/[^a-z0-9_-]/g, '')}`);
  
                 ordersTableBody.appendChild(row);
                 
@@ -1067,7 +1078,7 @@ async function handlePrintOrderTicketsClick(orderId, orderID) {
                card.innerHTML = `
     <div class="card-header collapsed" onclick="toggleCardDetails('card-${index}')">
         <div class="card-header-row">
-            <h5 class="card-title-name">${customerName}</h5>
+            <h5 class="card-title-name">${esc.customerName}</h5>
             <span class="card-collapse-icon">›</span>
         </div>
         <div class="card-date">${formatDate(createdDate)}</div>
@@ -1079,13 +1090,13 @@ async function handlePrintOrderTicketsClick(orderId, orderID) {
             <dd data-column="order-id">${orderNumberLink(id, orderID)}</dd>
             
             <dt data-column="email">Email Address</dt>
-            <dd data-column="email">${emailAddress}</dd>
+            <dd data-column="email">${esc.emailAddress}</dd>
             
             <dt data-column="phone">Phone Number</dt>
-            <dd data-column="phone">${phoneNumber}</dd>
+            <dd data-column="phone">${esc.phoneNumber}</dd>
             
             <dt data-column="status">Status</dt>
-            <dd data-column="status"><span class="status-badge status-${status.toLowerCase()}">${status}</span></dd>
+            <dd data-column="status"><span class="status-badge status-${esc.statusClass}">${esc.status}</span></dd>
             
             <dt data-column="last-edited">Last Edited</dt>
             <dd data-column="last-edited">${formatDate(lastEditedDate)}</dd>
@@ -1094,7 +1105,7 @@ async function handlePrintOrderTicketsClick(orderId, orderID) {
             <dd data-column="total-amount">${formattedTotal}</dd>
             
             <dt data-column="order-details">Order Details</dt>
-            <dd data-column="order-details">${orderDetails}</dd>
+            <dd data-column="order-details">${h(orderDetails)}</dd>
         </dl>
     </div>
     
@@ -1116,54 +1127,54 @@ async function handlePrintOrderTicketsClick(orderId, orderID) {
                 <ul class="dropdown-menu action-dropdown-menu">
                     <li><button class="dropdown-item action-dropdown-item action-resend"
                                 data-action="resend-email"
-                                data-id="${id}"
-                                data-order-id="${orderID}"
-                                data-customer-name="${customerName}"
-                                data-email="${emailAddress}"
-                                data-phone="${phoneNumber}"
-                                data-created-date="${createdDate}">
+                                data-id="${esc.id}"
+                                data-order-id="${esc.orderID}"
+                                data-customer-name="${esc.customerName}"
+                                data-email="${esc.emailAddress}"
+                                data-phone="${esc.phoneNumber}"
+                                data-created-date="${esc.createdDate}">
                         Resend Email
                     </button></li>
                     ${PRINT_AGENT_URL ? `
                     <li><button class="dropdown-item action-dropdown-item action-print"
                                 data-action="print-order-tickets"
-                                data-id="${id}"
-                                data-order-id="${orderID}">
+                                data-id="${esc.id}"
+                                data-order-id="${esc.orderID}">
                         Print Tickets
                     </button></li>` : ''}
                     <li><button class="dropdown-item action-dropdown-item action-edit"
                                 data-action="edit-order"
-                                data-id="${id}"
-                                data-order-id="${orderID}"
-                                data-first-name="${firstName}"
-                                data-last-name="${lastName}"
-                                data-phone="${phoneNumber}"
-                                data-email="${emailAddress}">
+                                data-id="${esc.id}"
+                                data-order-id="${esc.orderID}"
+                                data-first-name="${esc.firstName}"
+                                data-last-name="${esc.lastName}"
+                                data-phone="${esc.phoneNumber}"
+                                data-email="${esc.emailAddress}">
                         Edit Order
                     </button></li>
                     <li><button class="dropdown-item action-dropdown-item action-refund"
                                 data-action="refund-order"
-                                data-id="${id}"
-                                data-order-id="${orderID}"
-                                data-customer-name="${customerName}"
-                                data-email="${emailAddress}"
-                                data-order-metadata='${JSON.stringify(orderMetaData || {})}'>
+                                data-id="${esc.id}"
+                                data-order-id="${esc.orderID}"
+                                data-customer-name="${esc.customerName}"
+                                data-email="${esc.emailAddress}"
+                                data-order-metadata="${h(JSON.stringify(orderMetaData || {}))}">
                         Refund Order
                     </button></li>
                     <li><button class="dropdown-item action-dropdown-item action-cancel"
                                 data-action="cancel-order"
-                                data-id="${id}"
-                                data-order-id="${orderID}"
-                                data-customer-name="${customerName}"
-                                data-email="${emailAddress}">
+                                data-id="${esc.id}"
+                                data-order-id="${esc.orderID}"
+                                data-customer-name="${esc.customerName}"
+                                data-email="${esc.emailAddress}">
                         Cancel Order
                     </button></li>
                     <li><button class="dropdown-item action-dropdown-item action-delete"
                                 data-action="delete-order"
-                                data-id="${id}"
-                                data-order-id="${orderID}"
-                                data-customer-name="${customerName}"
-                                data-email="${emailAddress}">
+                                data-id="${esc.id}"
+                                data-order-id="${esc.orderID}"
+                                data-customer-name="${esc.customerName}"
+                                data-email="${esc.emailAddress}">
                         Delete Order
                     </button></li>
                 </ul>
@@ -1175,7 +1186,7 @@ async function handlePrintOrderTicketsClick(orderId, orderID) {
     </div>
 `; 
                 // Card color coding by status
-                card.classList.add(`row-status-${status.toLowerCase()}`);
+                card.classList.add(`row-status-${status.toLowerCase().replace(/[^a-z0-9_-]/g, '')}`);
                 
                 mobileCardsContainer.appendChild(card);
             });
@@ -1279,13 +1290,13 @@ async function handlePrintOrderTicketsClick(orderId, orderID) {
             ordersTableBody.innerHTML = `
                 <tr>
                     <td colspan="10" class="text-center text-danger">
-                        Error loading orders: ${error.message}. Please try again.
+                        Error loading orders: ${window.escapeHtml(error.message)}. Please try again.
                     </td>
                 </tr>
             `;
             mobileCardsContainer.innerHTML = `
                 <div class="alert alert-danger">
-                    Error loading orders: ${error.message}. Please try again.
+                    Error loading orders: ${window.escapeHtml(error.message)}. Please try again.
                 </div>
             `;
         });

@@ -203,6 +203,51 @@ const app = express();
 app.use(bodyParser.json({ limit: '6mb' }));
 app.use(bodyParser.urlencoded({ extended: true, limit: '6mb' }));
 
+// ---- CORS ----
+// Which websites' pages may call this API from a browser. Logins travel in
+// the Authorization header (never a cookie), so CORS is defense in depth:
+// with it limited, a page on some other site can't read API answers even
+// with a stolen token in hand. Allowed: this environment's static site(s)
+// (CORS_ALLOWED_ORIGINS, comma-separated, e.g. https://d123.cloudfront.net)
+// and every venue address under VENUE_SITE_DOMAIN (https://<name>.indietix.net).
+// With neither set (self-hosted installs), any site, as before. The Public
+// API (/v1) is called by venues' own systems with API keys, so it stays open.
+// The Function URL's own CORS setting must be off (infrastructure/qrscanner/
+// template.yaml), or Lambda answers preflights itself and overrides these.
+const CORS_ALLOW_HEADERS = 'Authorization, Content-Type, Idempotency-Key';
+const CORS_ALLOW_METHODS = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
+export function corsAllowedOrigin(origin, reqPath, env = process.env) {
+  if (!origin) return null;
+  const listed = String(env.CORS_ALLOWED_ORIGINS || '').split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean);
+  const domain = String(env.VENUE_SITE_DOMAIN || '').trim().toLowerCase();
+  if (String(reqPath || '').startsWith('/v1/') || (!listed.length && !domain)) return '*';
+  if (listed.includes(origin)) return origin;
+  if (domain) {
+    let url;
+    try { url = new URL(origin); } catch { return null; }
+    const host = url.hostname.toLowerCase();
+    if (url.protocol === 'https:' && !url.port && (host === domain || (host.endsWith(`.${domain}`) && /^[a-z0-9-]+$/.test(host.slice(0, -domain.length - 1))))) return origin;
+  }
+  return null;
+}
+app.use((req, res, next) => {
+  const allowed = corsAllowedOrigin(req.headers.origin, req.path);
+  res.vary('Origin');
+  if (allowed) {
+    res.set('Access-Control-Allow-Origin', allowed);
+    res.set('Access-Control-Max-Age', '600');
+  }
+  if (req.method === 'OPTIONS' && req.headers['access-control-request-method']) {
+    if (allowed) {
+      res.set('Access-Control-Allow-Methods', CORS_ALLOW_METHODS);
+      res.set('Access-Control-Allow-Headers', CORS_ALLOW_HEADERS);
+    }
+    return res.status(204).end();
+  }
+  return next();
+});
+// ---- END CORS ----
+
 // ---- API EDGE ----
 // Behind the CloudFront + WAF edge (bootstrap.sh API_EDGE="true"),
 // CloudFront adds X-IndieTix-Edge to every request it forwards. With

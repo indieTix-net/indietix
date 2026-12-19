@@ -1,3 +1,12 @@
+// ---- HTML ESCAPING ----
+// The one helper every staff page uses before putting data (buyer names,
+// emails, event text, server messages) into innerHTML or an attribute.
+// test/staticPagesEscaping.test.mjs checks the pages use it.
+window.escapeHtml = function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+};
+// ---- END HTML ESCAPING ----
+
 // auth-helper.js - JWT Token Management and Auto-logout
 class AuthHelper {
     constructor(apiUrl = '') {

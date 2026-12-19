@@ -206,7 +206,7 @@ document.addEventListener('DOMContentLoaded', function() {
         
         locationsListDiv.innerHTML = eventLocations.map((location, index) => `
             <div class="location-item">
-                <div class="location-item-name">${location}</div>
+                <div class="location-item-name">${window.escapeHtml(location)}</div>
                 <div class="location-item-actions" style="display: flex; gap: 8px; align-items: center;">
                     <label for="room-seats-${index}" class="text-muted" style="margin: 0;">Seats</label>
                     <input type="number" id="room-seats-${index}" class="form-control form-control-sm room-seats" data-index="${index}" min="0" step="1" placeholder="No limit" style="width: 100px;">
@@ -351,7 +351,7 @@ document.addEventListener('DOMContentLoaded', function() {
         
         descriptorsListDiv.innerHTML = eventDescriptors.map((descriptor, index) => `
             <div class="descriptor-item">
-                <div class="descriptor-item-name">${descriptor}</div>
+                <div class="descriptor-item-name">${window.escapeHtml(descriptor)}</div>
                 <div class="descriptor-item-actions">
                     <button type="button" class="btn btn-sm btn-danger" onclick="removeDescriptor(${index})">
                         Remove
@@ -409,7 +409,7 @@ document.addEventListener('DOMContentLoaded', function() {
         
         userNamesListDiv.innerHTML = userNames.map((userName, index) => `
             <div class="user-name-item">
-                <div class="user-name-item-name">${userName}</div>
+                <div class="user-name-item-name">${window.escapeHtml(userName)}</div>
                 <div class="user-name-item-actions">
                     <button type="button" class="btn btn-sm btn-danger" onclick="removeUserName(${index})">
                         Remove
@@ -1207,7 +1207,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 <div class="skeleton-key-header">
                     <div class="skeleton-key-info">
                         <h6>${key.qrCode}</h6>
-                        <span class="badge ${getTypeBadgeClass(key.keyType)}">${formatKeyType(key.keyType)}</span>
+                        <span class="badge ${getTypeBadgeClass(key.keyType)}">${skEsc(formatKeyType(key.keyType))}</span>
                         ${key.isActive ? '<span class="badge bg-success">Active</span>' : '<span class="badge bg-secondary">Inactive</span>'}
                         ${isExpired ? '<span class="badge bg-danger">Expired</span>' : ''}
                         ${isMaxedOut ? '<span class="badge bg-danger">Limit Reached</span>' : ''}
@@ -1230,11 +1230,11 @@ document.addEventListener('DOMContentLoaded', function() {
                 <div class="skeleton-key-details">
                     <div class="skeleton-key-detail">
                         <span class="skeleton-key-detail-label">Description</span>
-                        <span class="skeleton-key-detail-value">${key.description || 'N/A'}</span>
+                        <span class="skeleton-key-detail-value">${skEsc(key.description || 'N/A')}</span>
                     </div>
                     <div class="skeleton-key-detail">
                         <span class="skeleton-key-detail-label">Event Name</span>
-                        <span class="skeleton-key-detail-value">${key.eventName || 'Generic'}</span>
+                        <span class="skeleton-key-detail-value">${skEsc(key.eventName || 'Generic')}</span>
                     </div>
                     ${key.holderName ? `<div class="skeleton-key-detail">
                         <span class="skeleton-key-detail-label">Belongs To</span>
@@ -1242,19 +1242,19 @@ document.addEventListener('DOMContentLoaded', function() {
                     </div>` : ''}
                     <div class="skeleton-key-detail">
                         <span class="skeleton-key-detail-label">Max Uses in 10 Min</span>
-                        <span class="skeleton-key-detail-value">${key.maxUsesPer10Min || 5}</span>
+                        <span class="skeleton-key-detail-value">${skEsc(key.maxUsesPer10Min || 5)}</span>
                     </div>
                     <div class="skeleton-key-detail">
                         <span class="skeleton-key-detail-label">Max Uses/Day</span>
-                        <span class="skeleton-key-detail-value">${key.maxUsesPerDay || 'Unlimited'}</span>
+                        <span class="skeleton-key-detail-value">${skEsc(key.maxUsesPerDay || 'Unlimited')}</span>
                     </div>
                     <div class="skeleton-key-detail">
                         <span class="skeleton-key-detail-label">Total Uses</span>
-                        <span class="skeleton-key-detail-value">${key.totalUses || 0}${key.maxTotalUses ? ` / ${key.maxTotalUses}` : ''}</span>
+                        <span class="skeleton-key-detail-value">${skEsc(key.totalUses || 0)}${key.maxTotalUses ? ` / ${skEsc(key.maxTotalUses)}` : ''}</span>
                     </div>
                     <div class="skeleton-key-detail">
                         <span class="skeleton-key-detail-label">Expires</span>
-                        <span class="skeleton-key-detail-value">${key.expiresAt ? key.expiresAt.slice(0, 10) : 'Never'}</span>
+                        <span class="skeleton-key-detail-value">${key.expiresAt ? skEsc(String(key.expiresAt).slice(0, 10)) : 'Never'}</span>
                     </div>
                     <div class="skeleton-key-detail">
                         <span class="skeleton-key-detail-label">Last Used</span>
@@ -1628,7 +1628,7 @@ document.addEventListener('DOMContentLoaded', function() {
             const lastUsed = key.lastUsedAt ? new Date(key.lastUsedAt).toLocaleString() : 'never';
             const status = key.revokedAt
                 ? `<span class="badge bg-secondary">Revoked ${escapeText(new Date(key.revokedAt).toLocaleDateString())}</span>`
-                : `<button type="button" class="btn btn-outline-danger btn-sm" data-revoke-key="${key.id}">Revoke</button>`;
+                : `<button type="button" class="btn btn-outline-danger btn-sm" data-revoke-key="${escapeText(key.id)}">Revoke</button>`;
             return `
                 <div class="border rounded p-2 mb-2 d-flex justify-content-between align-items-start gap-2 flex-wrap">
                     <div>

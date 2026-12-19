@@ -75,10 +75,10 @@ Resources:
             Input: '{"indietixTask": "sync-memberships"}'
       FunctionUrlConfig:
         AuthType: NONE
-        Cors:
-          AllowOrigins: ["*"]
-          AllowMethods: ["*"]
-          AllowHeaders: ["*"]
+        # No Cors block: QRScanner answers CORS itself (app.mjs "CORS"),
+        # allowing only this environment's static site (CORS_ALLOWED_ORIGINS,
+        # set by bootstrap.sh) and venue addresses (VENUE_SITE_DOMAIN). A
+        # Cors block here would make Lambda answer preflights for any site.
       Policies:
         - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
         - Statement:

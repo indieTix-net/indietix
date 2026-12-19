@@ -730,26 +730,26 @@ document.addEventListener('DOMContentLoaded', function() {
           playErrorSound();
           break;
         case 'failed_ticket_not_valid':
-          resultContainer.innerHTML = `<span style="color: #dc3545; font-weight: bold;">[${timestamp}] ✗ Ticket ${data.ticketStatus || 'not valid'}</span>`;
+          resultContainer.innerHTML = `<span style="color: #dc3545; font-weight: bold;">[${timestamp}] ✗ Ticket ${esc(data.ticketStatus || 'not valid')}</span>`;
           playErrorSound();
           break;
         case 'failed_skeleton_key_limit':
         case 'failed_skeleton_key_expired':
         case 'failed_skeleton_key_total_limit':
-          resultContainer.innerHTML = `<span style="color: #dc3545; font-weight: bold;">[${timestamp}] ✗ ${data.message || 'Skeleton key limit reached'}</span>`;
+          resultContainer.innerHTML = `<span style="color: #dc3545; font-weight: bold;">[${timestamp}] ✗ ${esc(data.message || 'Skeleton key limit reached')}</span>`;
           playErrorSound();
           break;
         case 'failed_skeleton_key_rate_limit':
-          resultContainer.innerHTML = `<span style="color: #dc3545; font-weight: bold;">[${timestamp}] ✗ ${data.message || 'Skeleton key rate limit'}</span>`;
+          resultContainer.innerHTML = `<span style="color: #dc3545; font-weight: bold;">[${timestamp}] ✗ ${esc(data.message || 'Skeleton key rate limit')}</span>`;
           playErrorSound();
           break;
         default:
-          resultContainer.innerHTML = `<span style="color: #dc3545; font-weight: bold;">[${timestamp}] ✗ Unknown error: ${data.returnStatus}</span>`;
+          resultContainer.innerHTML = `<span style="color: #dc3545; font-weight: bold;">[${timestamp}] ✗ Unknown error: ${esc(data.returnStatus)}</span>`;
           playErrorSound();
       }
     } catch (error) {
       const timestamp = getTimestamp();
-      resultContainer.innerHTML = `<span style="color: #dc3545; font-weight: bold;">[${timestamp}] ✗ Error: ${error.message}</span>`;
+      resultContainer.innerHTML = `<span style="color: #dc3545; font-weight: bold;">[${timestamp}] ✗ Error: ${esc(error.message)}</span>`;
       playErrorSound();
       console.error('Auto check-in error:', error);
     }
