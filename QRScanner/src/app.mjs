@@ -16,6 +16,7 @@ import { GoogleAuth } from 'google-auth-library';
 import { drive } from '@googleapis/drive';
 import { Readable } from 'stream';
 import crypto from 'crypto';
+import { AsyncLocalStorage } from 'async_hooks';
 import sharp from 'sharp';
 
 import { QRCodeProduct, initializeModelForClient, sequelize, Sequelize } from './models/index.mjs';
@@ -67,9 +68,38 @@ const __dirname = path.dirname(__filename);
 // real caller's own client config) would redirect a DIFFERENT client's
 // staff to Liberty Hall's login page. /login checks for this explicitly
 // instead of ever redirecting to the wrong venue.
-let globalConfig = {
-  AWS_REGION: process.env.AWS_REGION
-};
+// ---- PER-REQUEST VENUE SETTINGS ----
+// globalConfig used to be one object that getClientConfiguration merged each
+// venue's settings into and never reset, so a setting venue B lacks kept
+// venue A's value (Square token, BCC email, Anthropic and Meta keys) on a
+// warm Lambda (security review 2026-12, finding 2). Now each web request and
+// each scheduled run gets its own store (AsyncLocalStorage), every
+// getClientConfiguration call REPLACES the store's settings with that one
+// venue's, and globalConfig is a read-only view of the current store. Code
+// that runs outside any store sees only the base settings below.
+const BASE_CONFIG = Object.freeze({ AWS_REGION: process.env.AWS_REGION });
+const venueConfigStore = new AsyncLocalStorage();
+function currentConfig() {
+  return venueConfigStore.getStore()?.config || BASE_CONFIG;
+}
+const globalConfig = new Proxy({}, {
+  get: (_, key) => currentConfig()[key],
+  has: (_, key) => key in currentConfig(),
+  ownKeys: () => Reflect.ownKeys(currentConfig()),
+  getOwnPropertyDescriptor: (_, key) => {
+    const config = currentConfig();
+    return Object.prototype.hasOwnProperty.call(config, key)
+      ? { value: config[key], enumerable: true, configurable: true, writable: false }
+      : undefined;
+  },
+  set: () => { throw new Error('globalConfig is read-only; settings come from getClientConfiguration'); }
+});
+// Runs fn with a fresh, empty settings store (index.mjs wraps scheduled runs
+// in it; the middleware below wraps every web request).
+export function withVenueConfigStore(fn) {
+  return venueConfigStore.run({ config: BASE_CONFIG }, fn);
+}
+// ---- END PER-REQUEST VENUE SETTINGS ----
 
 // Configure AWS SDK with default region (will be updated from client config)
 AWS.config.update({
@@ -138,13 +168,14 @@ async function getClientConfiguration(pool, clientId) {
     // bootstrap verification in a separate region (us-west-1) 2026-10-27 --
     // confirmed nothing else in the platform reads Client.configuration's
     // AWS_REGION for anything, so overriding it here is safe.
-    globalConfig = {
-      ...globalConfig,
-      ...config,
-      AWS_REGION: process.env.AWS_REGION
-    };
-
-    console.log(`Updated global configuration with client settings`);
+    // Replaces (never merges into) the current store's settings: nothing
+    // from a venue loaded earlier survives (PER-REQUEST VENUE SETTINGS).
+    const store = venueConfigStore.getStore();
+    if (store) {
+      store.config = Object.freeze({ ...config, AWS_REGION: process.env.AWS_REGION });
+    } else {
+      console.warn(`getClientConfiguration(${clientId}) ran outside a settings store; globalConfig not set`);
+    }
     return config;
   } catch (error) {
     console.error(`Error retrieving client configuration for ${clientId}:`, error);
@@ -191,6 +222,7 @@ async function createClientDbConnection(clientId) {
 
 const app = express();
 
+
 // Add middleware for parsing JSON requests. Default limit is 100kb, which
 // is too small for the base64 image uploads a few routes accept directly
 // in the JSON body (e.g. marketing post image edits) -- 6mb comfortably
@@ -202,6 +234,11 @@ const app = express();
 // bypasses this limit entirely.
 app.use(bodyParser.json({ limit: '6mb' }));
 app.use(bodyParser.urlencoded({ extended: true, limit: '6mb' }));
+
+// Every web request starts with no venue settings (PER-REQUEST VENUE
+// SETTINGS). After the body parsers: they call next() from stream events,
+// which would run outside a store entered before them.
+app.use((req, res, next) => withVenueConfigStore(next));
 
 // ---- API EDGE ----
 // Behind the CloudFront + WAF edge (bootstrap.sh API_EDGE="true"),
@@ -234,6 +271,26 @@ if (globalConfig.ENV_TYPE === 'development') {
   app.use('/', requireAuth, express.static(path.join(__dirname, 'public')));
 }
 
+// Fingerprint of a login's password hash, carried in its token as "sv"
+// (LIVE LOGIN CHECK in requireAuth). Changes whenever the password does.
+export function sessionFingerprint(passwordHash) {
+  return crypto.createHash('sha256').update(String(passwordHash || '')).digest('base64url').slice(0, 16);
+}
+// The login's current row if the token still matches it, else null.
+async function currentSession(pool, decoded) {
+  if (!decoded || typeof decoded.sv !== 'string') return null;
+  let row;
+  if (decoded.userType === 'client') {
+    row = (await pool.query('SELECT "clientSecret" AS "Password" FROM "Client" WHERE "clientID" = $1', [decoded.dbName])).rows[0];
+  } else if (decoded.userType === 'user' && Number.isInteger(decoded.userId)) {
+    row = (await pool.query('SELECT "Password", "Permissions", "DataFilter" FROM "Users" WHERE "ID" = $1', [decoded.userId])).rows[0];
+  }
+  if (!row) return null;
+  const want = Buffer.from(sessionFingerprint(row.Password));
+  const got = Buffer.from(decoded.sv);
+  return want.length === got.length && crypto.timingSafeEqual(want, got) ? row : null;
+}
+
 // Authentication middleware
 const requireAuth = async (req, res, next) => {
   // Get token from Authorization header
@@ -257,14 +314,35 @@ const requireAuth = async (req, res, next) => {
     try {
       clientPool = await createClientDbConnection(unverifiedDecoded.username);
       await getClientConfiguration(clientPool, unverifiedDecoded.username);
-      await clientPool.end();
     } catch (error) {
       console.error('Error retrieving client config for token verification:', error);
+      if (clientPool) await clientPool.end().catch(() => {});
       return res.status(401).json({ success: false, message: 'Authentication failed' });
     }
-    
-    // Now verify the token with the correct client-specific JWT secret
-    const decoded = jwt.verify(token, globalConfig.JWT_SECRET);
+
+    let decoded;
+    try {
+      // Now verify the token with the correct client-specific JWT secret
+      decoded = jwt.verify(token, globalConfig.JWT_SECRET, { algorithms: ['HS256'] });
+
+      // ---- LIVE LOGIN CHECK ----
+      // A removed login, or one whose password changed, stops working on its
+      // next request instead of lasting out its 24-hour token (security
+      // review 2026-12, finding 7). The token carries a fingerprint of the
+      // password hash it was issued against; permissions and data filters
+      // are read fresh, so changes to a staff member apply right away.
+      const session = await currentSession(clientPool, decoded);
+      if (!session) {
+        return res.status(401).json({ success: false, message: 'Your login has changed. Please log in again.' });
+      }
+      if (decoded.userType === 'user') {
+        decoded.permissions = session.Permissions;
+        decoded.dataFilter = session.DataFilter;
+      }
+      // ---- END LIVE LOGIN CHECK ----
+    } finally {
+      await clientPool.end().catch(() => {});
+    }
     
     // Add user data to request
     req.user = decoded;
@@ -292,8 +370,8 @@ const requireAuth = async (req, res, next) => {
 //   passes every permission check.
 // - Sub-users pass if ANY listed flag is true. Flags are independent:
 //   'admin' is NOT a superset of the others.
-// - Permissions are read from the JWT, so a change takes effect at the
-//   user's next login (tokens last 24h) -- accepted tradeoff.
+// - Permissions are read fresh from "Users" on every request (requireAuth's
+//   LIVE LOGIN CHECK), so a change takes effect right away.
 const PERMS_DOOR = ['view', 'edit', 'checkIn'];     // scanner, tickets, dashboard
 const PERMS_ORDERS = ['view', 'edit'];              // order.html, reports.html
 const PERMS_ANY = ['view', 'edit', 'checkIn', 'marketing', 'admin'];
@@ -587,7 +665,8 @@ app.post('/api/login', async (req, res) => {
               { 
                 username: client.clientID,
                 dbName: client.clientID,
-                userType: 'client'
+                userType: 'client',
+                sv: sessionFingerprint(client.clientSecret)
               },
               globalConfig.JWT_SECRET,
               { expiresIn: '24h' }
@@ -628,7 +707,8 @@ app.post('/api/login', async (req, res) => {
               userType: 'user',
               userId: user.ID,
               dataFilter: user.DataFilter,
-              permissions: user.Permissions
+              permissions: user.Permissions,
+              sv: sessionFingerprint(user.Password)
             },
             globalConfig.JWT_SECRET,
             { expiresIn: '24h' }
@@ -1407,19 +1487,30 @@ app.post('/api/presigned-upload', requireAuth, requirePermission('edit'), async 
 });
 
 // Login page route
-app.get('/login', (req, res) => {
-  // Redirect to the login page hosted on S3/CloudFront using client config.
-  // globalConfig is only populated by some other request's own
-  // getClientConfiguration() call -- on a cold start, or if this request
-  // is the first to land on a warm container, it won't be set yet. Fail
-  // explicitly rather than redirecting to no URL (or, as it used to
-  // default, hardcoded to Liberty Hall's URL regardless of which client's
-  // staff this actually is).
-  if (!globalConfig.STATIC_WEBSITE_URL) {
+app.get('/login', async (req, res) => {
+  // Redirect to the venue's own hosted login page. Only /login?client=<id>
+  // knows which venue that is (settings are per request now, never left over
+  // from another venue's request); without it, fail explicitly rather than
+  // guess.
+  const clientId = typeof req.query.client === 'string' ? req.query.client : '';
+  if (!/^[A-Za-z0-9]+$/.test(clientId) || isReservedClientIdForLogin(clientId)) {
     return res.status(503).send('Service temporarily unavailable, please try again.');
   }
-  res.redirect(`${globalConfig.STATIC_WEBSITE_URL}/login.html`);
+  let pool;
+  try {
+    pool = await createClientDbConnection(clientId);
+    const config = await getClientConfiguration(pool, clientId);
+    if (!config.STATIC_WEBSITE_URL) return res.status(503).send('Service temporarily unavailable, please try again.');
+    return res.redirect(`${config.STATIC_WEBSITE_URL}/login.html?client=${encodeURIComponent(clientId)}`);
+  } catch {
+    return res.status(503).send('Service temporarily unavailable, please try again.');
+  } finally {
+    if (pool) await pool.end().catch(() => {});
+  }
 });
+function isReservedClientIdForLogin(clientId) {
+  return ['indietix', 'postgres', 'rdsadmin', 'template0', 'template1'].includes(clientId.toLowerCase());
+}
 
 // Logout endpoint
 app.get('/api/logout', (req, res) => {
@@ -3170,7 +3261,13 @@ app.put('/api/client', requireAuth, requireClientAuth, async (req, res) => {
       success: true,
       returnStatus: 'successful_update',
       message: 'Client information updated successfully',
-      ...(ignoredKeys.length ? { ignoredKeys } : {})
+      ...(ignoredKeys.length ? { ignoredKeys } : {}),
+      // A new password ends every older login (LIVE LOGIN CHECK); this one
+      // keeps the person who changed it logged in
+      ...(updateData.clientSecret ? {
+        token: jwt.sign({ username: req.user.username, dbName: req.user.dbName, userType: 'client', sv: sessionFingerprint(updateData.clientSecret) },
+          globalConfig.JWT_SECRET, { expiresIn: '24h' })
+      } : {})
     });
     
   } catch (error) {
@@ -6824,6 +6921,24 @@ app.post('/api/events/import-from-square', requireAuth, requirePermission('edit'
 // in step with the real schema (clientSetup-Teardown's
 // createDatabaseObjects); venue details come from its own settings, never
 // from code. Tables the guard below refuses are deliberately left out.
+// The venue's Insights login: same database server as the venue's own
+// login (from its secret), but the insights_<venue> role and password saved
+// in its configuration by clientSetup / migrations.sql.
+async function openInsightsReader(clientId, venueConfig) {
+  const credentials = await getDatabaseCredentials(clientId);
+  const reader = new pkg.Client({
+    host: credentials.host,
+    port: parseInt(credentials.port || '5432'),
+    database: clientId,
+    user: venueConfig.INSIGHTS_DB_USER,
+    password: venueConfig.INSIGHTS_DB_PASSWORD,
+    ssl: credentials.ssl === 'true' ? { rejectUnauthorized: false } : false,
+    connectionTimeoutMillis: 20000
+  });
+  await reader.connect();
+  return reader;
+}
+
 const INSIGHTS_BLOCKED_PATTERN = /\b(users|client|apikey|apiidempotency|skeletonkey|memberpass|optintoken|unsubscribetoken)\b/i;
 
 function insightsList(value) {
@@ -6956,9 +7071,17 @@ app.post('/api/insights/query', requireAuth, requirePermission('admin'), async (
       // name, address, rooms and ticket types from its settings.
       const venueConfigResult = await clientPool.query(`SELECT "configuration" FROM "Client" LIMIT 1`);
       const venueConfig = venueConfigResult.rows[0]?.configuration || {};
+      await clientPool.end(); // only needed for the settings above
+      clientPool = null;
       const schemaContext = buildInsightsContext(venueConfig);
       // Where the venue is, for the answer step's web searches (weather, local events).
       const venueLocation = [venueConfig.WEB_HEADER_COMPANY || venueConfig.THEATER_NAME, venueConfig.LEGAL_ADDRESS].filter(Boolean).join(', ');
+      // Generated SQL runs only as the venue's insights_<venue> login (INSIGHTS
+      // READ-ONLY LOGIN); without it, no question is answered at all.
+      if (!venueConfig.INSIGHTS_DB_USER || !venueConfig.INSIGHTS_DB_PASSWORD) {
+          console.error(`INSIGHTS_NO_READER: ${req.user.dbName} has no Insights read-only login (run migrations.sql's 2026-12-18 step)`);
+          return res.status(503).json({ error: "Insights isn't set up for this venue yet. Please contact support." });
+      }
 
       // Step 1: Call Claude API to generate SQL
       console.log('[Insights] Calling Claude API to generate SQL...');
@@ -7064,15 +7187,24 @@ Only if the question needs something neither this data nor a web search can give
       // Step 2: Execute the SQL query
       console.log('[Insights] Executing SQL query (read-only)...');
       
-      const roClient = await clientPool.connect();
+      // As the venue's insights_<venue> login: Postgres lets it read only the
+      // report tables, so even SQL that slips past the checks above (e.g.
+      // query_to_xml with a built-up table name) can't reach "Users",
+      // "Client" or the link tokens (security review 2026-12, finding 3).
+      const roClient = await openInsightsReader(req.user.dbName, venueConfig);
       let result;
       try {
           await roClient.query('BEGIN READ ONLY');
           await roClient.query("SET LOCAL statement_timeout = '10s'");
           result = await roClient.query(singleStatement);
+      } catch (queryError) {
+          if (queryError.code === '42501') {
+              return res.status(400).json({ error: 'That question needs data Insights cannot access', sql: generatedSQL });
+          }
+          throw queryError;
       } finally {
           await roClient.query('ROLLBACK').catch(() => {});
-          roClient.release();
+          await roClient.end().catch(() => {});
       }
       // ---- END INSIGHTS SQL HARDENING ----
       console.log(`[Insights] Query returned ${result.rows.length} rows`);

@@ -1115,6 +1115,8 @@ document.addEventListener('DOMContentLoaded', function() {
             
             if (data.success) {
                 console.log('Client settings saved successfully');
+                // A changed password ends older logins; the server sends this one a new token
+                if (data.token) localStorage.setItem('authToken', data.token);
                 UIDialogs.showMessage({ type: 'success', title: 'Settings saved', message: 'Your client settings have been updated.' });
 
                 // Quiet refresh to pick up the server-merged configuration
