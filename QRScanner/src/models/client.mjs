@@ -1,6 +1,6 @@
 // models/client.mjs
 import { Sequelize, DataTypes } from 'sequelize';
-import { databaseSsl } from '../utils/db-tls.mjs';
+import { databaseSsl } from 'db-tls';
 
 // Define the Client model to match your existing PostgreSQL schema
 const defineClientModel = (sequelize) => {

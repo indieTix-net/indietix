@@ -40,7 +40,7 @@ import { sendSms, buildMessageBody, normalizeToE164, maskForDisplay } from 'sms-
 // its own original copy of this logic for every real order.
 import { generateQRCode, renderTicketPdf } from 'ticket-pdf-lib';
 import * as squareApi from 'square-api-lib';
-import { databaseSsl } from './utils/db-tls.mjs';
+import { databaseSsl } from 'db-tls';
 // S3 and SES on AWS SDK v3, with v2's call shapes (see the file)
 import { s3, ses } from './utils/aws-clients.mjs';
 

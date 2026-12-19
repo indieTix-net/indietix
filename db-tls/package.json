@@ -1,0 +1,20 @@
+{
+  "name": "db-tls",
+  "version": "1.0.0",
+  "description": "Shared database TLS settings for IndieTix: every Aurora/RDS connection is encrypted with Amazon's certificate checked. Copied into each consuming function's code bundle at deploy time (not a layer).",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/indieTix-net/indietix.git",
+    "directory": "db-tls"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "AGPL-3.0-or-later",
+  "engines": {
+    "node": "22.x"
+  }
+}

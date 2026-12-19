@@ -28,6 +28,27 @@ stage_source_files() {
     mkdir -p "$dest/$(dirname "$f")"
     cp "$SRC_DIR/$f" "$dest/$f"
   done <<< "$FILES"
+  bundle_packages "$dest" $BUNDLED_PACKAGES
+}
+
+# bundle_packages <dest> <package>... -- copies each shared package's
+# package.json + src/ into <dest>/node_modules/<package>, exactly where
+# `npm install` would put it, so the function's `import ... from '<package>'`
+# resolves from its own code bundle (BUNDLED_PACKAGES in repo-config.sh).
+# Only for dependency-free packages: nothing is installed.
+bundle_packages() {
+  local dest="$1"; shift
+  local pkg
+  for pkg in "$@"; do
+    if [ ! -f "$ROOT/$pkg/package.json" ] || [ ! -d "$ROOT/$pkg/src" ]; then
+      echo "ERROR: shared package '$pkg' not found at $ROOT/$pkg" >&2
+      return 1
+    fi
+    rm -rf "$dest/node_modules/$pkg"
+    mkdir -p "$dest/node_modules/$pkg"
+    cp "$ROOT/$pkg/package.json" "$dest/node_modules/$pkg/"
+    cp -R "$ROOT/$pkg/src" "$dest/node_modules/$pkg/src"
+  done
 }
 
 # lint_build <repo> <stage-dir> -- syntax-checks every JS/MJS file in the

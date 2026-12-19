@@ -4,7 +4,7 @@
 # each of those suites in its own job. A folder's suite runs when the folder
 # itself changes OR when anything it depends on at test time changes, so a
 # change to a shared package (sms-utils, ticket-pdf-lib, square-api-lib,
-# test-db-harness, or clientSetup-Teardown's schema) re-tests every consumer.
+# db-tls, test-db-harness, or clientSetup-Teardown's schema) re-tests every consumer.
 #
 # When adding a dependency between folders, update BOTH places below:
 # the folder's path filter in `changes`, and its sibling list in the
@@ -33,7 +33,7 @@ jobs:
       suites: ${{ github.event_name == 'workflow_dispatch' && steps.all.outputs.suites || steps.filter.outputs.changes }}
     steps:
       - id: all
-        run: echo 'suites=["QRScanner","getSquareOrders","smsOptInOptOut","marketingEngine","DailyPgQueryAndSftp","expireQRCodeSquareModifiers","clientReporting","clientSetup-Teardown","test-db-harness","square-queue-forwarder","sms-utils","ticket-pdf-lib","square-api-lib","squareTokenRefresher","support","demo-data","help"]' >> "$GITHUB_OUTPUT"
+        run: echo 'suites=["QRScanner","getSquareOrders","smsOptInOptOut","marketingEngine","DailyPgQueryAndSftp","expireQRCodeSquareModifiers","clientReporting","clientSetup-Teardown","test-db-harness","square-queue-forwarder","sms-utils","ticket-pdf-lib","square-api-lib","db-tls","squareTokenRefresher","support","demo-data","help"]' >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         if: github.event_name != 'workflow_dispatch'
       - id: filter
@@ -44,6 +44,7 @@ jobs:
           filters: |
             QRScanner:
               - '.github/workflows/test.yml'
+              - 'db-tls/**'
               - 'QRScanner/**'
               - 'infrastructure/static-site/venue-legal-pages.js'
               - 'infrastructure/static-site/folder-index.js'
@@ -57,6 +58,7 @@ jobs:
               - 'getSquareOrders/test/fixtures/**'
             getSquareOrders:
               - '.github/workflows/test.yml'
+              - 'db-tls/**'
               - 'getSquareOrders/**'
               - 'sms-utils/**'
               - 'ticket-pdf-lib/**'
@@ -65,35 +67,41 @@ jobs:
               - 'clientSetup-Teardown/**'
             smsOptInOptOut:
               - '.github/workflows/test.yml'
+              - 'db-tls/**'
               - 'smsOptInOptOut/**'
               - 'sms-utils/**'
               - 'test-db-harness/**'
               - 'clientSetup-Teardown/**'
             marketingEngine:
               - '.github/workflows/test.yml'
+              - 'db-tls/**'
               - 'marketingEngine/**'
               - 'square-api-lib/**'
               - 'test-db-harness/**'
               - 'clientSetup-Teardown/**'
             DailyPgQueryAndSftp:
               - '.github/workflows/test.yml'
+              - 'db-tls/**'
               - 'DailyPgQueryAndSftp/**'
               - 'QRScanner/src/utils/box-office-files.mjs'
               - 'test-db-harness/**'
               - 'clientSetup-Teardown/**'
             expireQRCodeSquareModifiers:
               - '.github/workflows/test.yml'
+              - 'db-tls/**'
               - 'expireQRCodeSquareModifiers/**'
               - 'square-api-lib/**'
               - 'test-db-harness/**'
               - 'clientSetup-Teardown/**'
             clientReporting:
               - '.github/workflows/test.yml'
+              - 'db-tls/**'
               - 'clientReporting/**'
               - 'test-db-harness/**'
               - 'clientSetup-Teardown/**'
             clientSetup-Teardown:
               - '.github/workflows/test.yml'
+              - 'db-tls/**'
               - 'clientSetup-Teardown/**'
               - 'test-db-harness/**'
             test-db-harness:
@@ -112,8 +120,18 @@ jobs:
             square-api-lib:
               - '.github/workflows/test.yml'
               - 'square-api-lib/**'
+            db-tls:
+              - '.github/workflows/test.yml'
+              - 'db-tls/**'
+              # consumers.test.mjs checks every consumer and the deploy bundling
+              - 'infrastructure/lib/**'
+              - 'infrastructure/bootstrap.sh'
+              - 'infrastructure/client-setup-teardown/sql-runner/**'
+              - '*/package.json'
+              - '*/src/**'
             squareTokenRefresher:
               - '.github/workflows/test.yml'
+              - 'db-tls/**'
               - 'squareTokenRefresher/**'
               - 'square-api-lib/**'
               - 'test-db-harness/**'

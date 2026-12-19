@@ -21,7 +21,10 @@ ALL_REPOS="getSquareOrders clientSetup-Teardown clientReporting expireQRCodeSqua
 # Per-repo config. Sets AWS_FN, SRC_DIR, FILES (newline-separated, relative
 # to SRC_DIR), LAYER_NAME (empty if none), LAYER_PKG_DIR (dir containing the
 # layer's package.json; empty if LAYER_NAME is empty or has no separate
-# package dir to rebuild from).
+# package dir to rebuild from), BUNDLED_PACKAGES (space-separated shared
+# packages copied into the function's own code bundle at node_modules/<name>
+# instead of attached as a layer: a function may have at most 5 layers and
+# QRScanner already has 5. Small, dependency-free packages only; db-tls).
 #
 # Every function's file list below was verified by diffing a fresh build
 # against the actual live code.zip on 2026-10-13 -- not guessed. If you add
@@ -30,7 +33,7 @@ ALL_REPOS="getSquareOrders clientSetup-Teardown clientReporting expireQRCodeSqua
 # with QRScanner's missing crypto-utils.mjs/data-filter-utils.mjs).
 # ---------------------------------------------------------------------------
 load_config() {
-  AWS_FN=""; SRC_DIR=""; FILES=""; LAYER_NAME=""; LAYER_PKG_DIR=""; DEV_FN=""; LAYER_INCLUDE_SELF=""
+  AWS_FN=""; SRC_DIR=""; FILES=""; LAYER_NAME=""; LAYER_PKG_DIR=""; DEV_FN=""; LAYER_INCLUDE_SELF=""; BUNDLED_PACKAGES=""
 
   case "$1" in
     getSquareOrders)
@@ -40,6 +43,7 @@ load_config() {
       LAYER_NAME="ticketing"
       LAYER_PKG_DIR="$ROOT/getSquareOrders/ticketing"
       DEV_FN="indietix-sandbox-get-square-orders"
+      BUNDLED_PACKAGES="db-tls"
       ;;
     clientSetup-Teardown)
       AWS_FN="clientSetup_Teardown"
@@ -48,6 +52,7 @@ load_config() {
       LAYER_NAME="clientSetup_Teardown"
       LAYER_PKG_DIR="$ROOT/clientSetup-Teardown/nodejs"
       DEV_FN="indietix-sandbox-client-setup-teardown"
+      BUNDLED_PACKAGES="db-tls"
       ;;
     clientReporting)
       AWS_FN="clientReporting"
@@ -56,6 +61,7 @@ load_config() {
       LAYER_NAME="clientSetup_Teardown"
       LAYER_PKG_DIR="$ROOT/clientSetup-Teardown/nodejs"
       DEV_FN="indietix-sandbox-client-reporting"
+      BUNDLED_PACKAGES="db-tls"
       ;;
     expireQRCodeSquareModifiers)
       AWS_FN="expireQRCodeSquareModifiers"
@@ -64,6 +70,7 @@ load_config() {
       LAYER_NAME="expiredModifiers"
       LAYER_PKG_DIR="$ROOT/expireQRCodeSquareModifiers/src/nodejs"
       DEV_FN="indietix-sandbox-expire-modifiers"
+      BUNDLED_PACKAGES="db-tls"
       ;;
     DailyPgQueryAndSftp)
       AWS_FN="DailyPgQueryAndSftp"
@@ -72,6 +79,7 @@ load_config() {
       LAYER_NAME="dailyPGBdor"
       LAYER_PKG_DIR="$ROOT/DailyPgQueryAndSftp/dependencies"
       DEV_FN="indietix-sandbox-daily-pg-sftp"
+      BUNDLED_PACKAGES="db-tls"
       ;;
     smsOptInOptOut)
       AWS_FN="textingOpt_In-Opt_Out"
@@ -80,6 +88,7 @@ load_config() {
       LAYER_NAME="smsOptIn_OptOut"
       LAYER_PKG_DIR=""
       DEV_FN="indietix-sandbox-sms-inbound"
+      BUNDLED_PACKAGES="db-tls"
       ;;
     squareTokenRefresher)
       # Bootstrap-only for now: no production function exists, so it's
@@ -90,6 +99,7 @@ load_config() {
       LAYER_NAME=""
       LAYER_PKG_DIR=""
       DEV_FN="indietix-sandbox-square-token-refresher"
+      BUNDLED_PACKAGES="db-tls"
       ;;
     square-queue-forwarder)
       AWS_FN="square-queue-forwarder"
@@ -102,10 +112,11 @@ load_config() {
     QRScanner)
       AWS_FN="QRScanner"
       SRC_DIR="$ROOT/QRScanner/src"
-      FILES=$'index.mjs\napp.mjs\nmodels/index.mjs\nmodels/client.mjs\nmodels/order.mjs\nmodels/product.mjs\nmodels/user.mjs\nutils/crypto-utils.mjs\nutils/data-filter-utils.mjs\nutils/legal.mjs\nutils/privacy-requests.mjs\nutils/box-office-files.mjs\nutils/zip.mjs\nutils/native-events.mjs\nutils/memberships.mjs\nutils/membership-sync.mjs\nutils/member-pass-delivery.mjs\nutils/event-pages.mjs\nutils/db-tls.mjs\nutils/aws-clients.mjs\nlegal/terms.html\nlegal/privacy.html'
+      FILES=$'index.mjs\napp.mjs\nmodels/index.mjs\nmodels/client.mjs\nmodels/order.mjs\nmodels/product.mjs\nmodels/user.mjs\nutils/crypto-utils.mjs\nutils/data-filter-utils.mjs\nutils/legal.mjs\nutils/privacy-requests.mjs\nutils/box-office-files.mjs\nutils/zip.mjs\nutils/native-events.mjs\nutils/memberships.mjs\nutils/membership-sync.mjs\nutils/member-pass-delivery.mjs\nutils/event-pages.mjs\nutils/aws-clients.mjs\nlegal/terms.html\nlegal/privacy.html'
       LAYER_NAME="qrscannerWebsite"
       LAYER_PKG_DIR="$ROOT/QRScanner/nodePackages"
       DEV_FN="indietix-sandbox-qrscanner"
+      BUNDLED_PACKAGES="db-tls"
       ;;
     marketingEngine)
       AWS_FN="marketingEngine"
@@ -114,6 +125,7 @@ load_config() {
       LAYER_NAME="marketingEngine"
       LAYER_PKG_DIR="$ROOT/marketingEngine/src/nodejs"
       DEV_FN="indietix-sandbox-marketing-engine"
+      BUNDLED_PACKAGES="db-tls"
       ;;
     sms-utils-get-square-orders)
       # Shared phone/SMS layer -- not a Lambda of its own, so deliberately

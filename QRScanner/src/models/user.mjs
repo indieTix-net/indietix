@@ -1,6 +1,6 @@
 // models/user.mjs
 import { Sequelize, DataTypes } from 'sequelize';
-import { databaseSsl } from '../utils/db-tls.mjs';
+import { databaseSsl } from 'db-tls';
 
 // Define the User model for sub-user authentication and permissions
 const defineUserModel = (sequelize) => {

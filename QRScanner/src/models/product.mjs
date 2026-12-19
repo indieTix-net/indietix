@@ -1,6 +1,6 @@
 // models/product.mjs
 import { Sequelize, DataTypes } from 'sequelize';
-import { databaseSsl } from '../utils/db-tls.mjs';
+import { databaseSsl } from 'db-tls';
 
 // Define the QRCodeProduct model to match your existing PostgreSQL schema
 const defineQRCodeProductModel = (sequelize) => {

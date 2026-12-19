@@ -870,6 +870,8 @@ cmd_up() {
   echo
 
   sync_stack_source "client-setup-teardown" "clientSetup-Teardown"
+  # The stack's SQL runner (sql-runner/, deployed as-is) imports db-tls too.
+  bundle_packages "$SCRIPT_DIR/client-setup-teardown/sql-runner" db-tls
   deploy_stack "client-setup-teardown" "client-setup-teardown" \
     "TicketTemplatesBucket=${ticket_templates_bucket}"
 

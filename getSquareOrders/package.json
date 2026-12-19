@@ -19,6 +19,7 @@
     "@aws-sdk/client-ses": "^3.1090.0",
     "@aws-sdk/credential-provider-node": "^3.0.0",
     "@aws-sdk/s3-request-presigner": "^3.1090.0",
+    "db-tls": "file:../db-tls",
     "mailcomposer": "^4.0.2",
     "pg": "^8.13.3",
     "sms-utils": "file:../sms-utils",

@@ -76,6 +76,8 @@ Why three separate `attach-layer` calls for one `deploy-layer`: `sms-utils` is o
 
 `square-api-lib` works the same way, with four production consumers (plus the bootstrap-only squareTokenRefresher, which bootstrap.sh wires itself): `./deploy.sh deploy-layer square-api-lib`, then `attach-layer` for `square-api-lib` (expireQRCodeSquareModifiers), `square-api-lib-marketing-engine`, `square-api-lib-qrscanner` and `square-api-lib-get-square-orders`. When a Lambda first starts using a shared layer, attach the layer **before** deploying that Lambda's new code -- the code imports the package at load time and fails without it.
 
+`db-tls` is the exception: it isn't a layer (production QRScanner already has the 5-layer maximum). `BUNDLED_PACKAGES="db-tls"` in `lib/repo-config.sh` copies it into each consumer's own code bundle, so changing it means a normal `./deploy.sh deploy <repo>` for every consumer listed in `db-tls/README.md`. There is no `deploy-layer`/`attach-layer` step.
+
 ## Example 5: stand up a second environment to test something bigger
 
 For a change too large or risky to just sandbox-test one Lambda at a time — a schema migration, a new shared resource, anything you want to prove end-to-end before it touches production — `bootstrap.sh` can spin up an entire second, fully isolated environment (its own Aurora cluster, its own S3 buckets, its own everything, namespaced by `ENV_PREFIX` so it can't collide with anything else in the same AWS account/region):
