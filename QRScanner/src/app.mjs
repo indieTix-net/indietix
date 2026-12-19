@@ -818,9 +818,8 @@ export const MIN_PASSWORD_LENGTH = 10;
 function passwordResetKey(secret) {
   return crypto.createHash('sha256').update(`indietix-password-reset:${secret}`).digest();
 }
-function passwordFingerprint(hash) {
-  return crypto.createHash('sha256').update(String(hash || '')).digest('base64url').slice(0, 16);
-}
+// Same fingerprint as login tokens carry (sessionFingerprint, LIVE LOGIN CHECK)
+const passwordFingerprint = (hash) => sessionFingerprint(hash);
 
 // Forgot Password endpoint - sends reset email
 app.post('/api/forgot-password', async (req, res) => {
@@ -1574,7 +1573,7 @@ app.get('/login', async (req, res) => {
   // from another venue's request); without it, fail explicitly rather than
   // guess.
   const clientId = typeof req.query.client === 'string' ? req.query.client : '';
-  if (!/^[A-Za-z0-9]+$/.test(clientId) || isReservedClientIdForLogin(clientId)) {
+  if (!/^[A-Za-z0-9]+$/.test(clientId) || isReservedClientId(clientId)) {
     return res.status(503).send('Service temporarily unavailable, please try again.');
   }
   let pool;
@@ -1589,9 +1588,6 @@ app.get('/login', async (req, res) => {
     if (pool) await pool.end().catch(() => {});
   }
 });
-function isReservedClientIdForLogin(clientId) {
-  return ['indietix', 'postgres', 'rdsadmin', 'template0', 'template1'].includes(clientId.toLowerCase());
-}
 
 // Logout endpoint
 app.get('/api/logout', (req, res) => {
@@ -7016,7 +7012,7 @@ async function openInsightsReader(clientId, venueConfig) {
     database: clientId,
     user: venueConfig.INSIGHTS_DB_USER,
     password: venueConfig.INSIGHTS_DB_PASSWORD,
-    ssl: credentials.ssl === 'true' ? { rejectUnauthorized: false } : false,
+    ssl: databaseSsl(credentials),
     connectionTimeoutMillis: 20000
   });
   await reader.connect();
