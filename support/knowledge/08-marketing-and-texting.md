@@ -27,7 +27,7 @@ The **Marketing Schedule** plans posts for each movie or event on email, Faceboo
 
 ## Email list
 
-**Email List** holds your marketing email subscribers: add an address, search, and see who's unsubscribed. Ticket emails go to every buyer regardless; marketing emails only go to people on the list, and every one has an unsubscribe link.
+**Email List** holds your marketing email subscribers: add an address, search, and see who's unsubscribed. Ticket emails go to every buyer regardless; marketing emails only go to people on the list, and every one has an unsubscribe link. People who sign up themselves on your email signup page (the QR code at the box office) get an email with a link to confirm first; they're added once they open it. That keeps out addresses someone else typed in, and never puts back someone who unsubscribed unless they confirm.
 
 ## Text-message tickets
 
