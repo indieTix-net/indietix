@@ -101,6 +101,13 @@ aws cloudformation deploy --region us-east-1 --stack-name indietix-prod-api-edge
 ## Which sites may call the API (CORS)
 
 QRScanner answers CORS itself (`app.mjs`, "CORS"): browser calls are allowed only from `CORS_ALLOWED_ORIGINS` (comma-separated, e.g. `https://dyme6dznlnzgk.cloudfront.net`) and from `https://<name>.<VENUE_SITE_DOMAIN>`; the Public API (`/v1`) and installs with neither variable set allow any site. `bootstrap.sh` sets `CORS_ALLOWED_ORIGINS` to the environment's static site. The Function URL must have no CORS setting of its own (the template has none), or Lambda answers preflights for every site. Production rollout: merge `CORS_ALLOWED_ORIGINS=https://dyme6dznlnzgk.cloudfront.net` into QRScanner's env (keeping every other variable), deploy, then clear the Function URL's CORS (`aws lambda update-function-url-config --function-name qrscanner --region us-east-1 --cors '{}'`); revert = put back `AllowOrigins/Methods/Headers ["*"]`.
+## Database connections (TLS)
+
+Every function connects to Aurora with TLS and checks its certificate (`DATABASE TLS` block in each function; QRScanner's is `utils/db-tls.mjs`, and a test keeps the copies identical), using the Amazon certificate authorities that Lambda's Node runtime ships at `/var/runtime/ca-cert.pem` (RDS's regional roots included; checked for Node 22). TLS is always on for an `*.rds.amazonaws.com` host, whatever the secret's `ssl` flag says. Liberty Hall's secret has no `ssl` key, so until this ships its connections are unencrypted inside the VPC. Emergency switch: set `DB_TLS_VERIFY=false` on a function (merge into its env) to keep encryption but skip the certificate check.
+
+## Production roles (`prod-roles/`)
+
+One narrow IAM role per function, switched one function at a time. Steps in `prod-roles/README.md`.
 
 ## Support inbox (`support/`, `support/template.yaml`)
 

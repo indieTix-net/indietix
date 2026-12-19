@@ -1,5 +1,6 @@
 // models/client.mjs
 import { Sequelize, DataTypes } from 'sequelize';
+import { databaseSsl } from '../utils/db-tls.mjs';
 
 // Define the Client model to match your existing PostgreSQL schema
 const defineClientModel = (sequelize) => {
@@ -128,7 +129,7 @@ const initializeModelForClient = async (clientDbName, dbCredentials) => {
       password: dbCredentials.password,
       dialect: 'postgres',
       dialectOptions: {
-        ssl: dbCredentials.ssl === 'true' ? { rejectUnauthorized: false } : false
+        ssl: databaseSsl(dbCredentials)
       },
       logging: false
     });
