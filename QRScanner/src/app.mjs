@@ -39,6 +39,7 @@ import { sendSms, buildMessageBody, normalizeToE164, maskForDisplay } from 'sms-
 // its own original copy of this logic for every real order.
 import { generateQRCode, renderTicketPdf } from 'ticket-pdf-lib';
 import * as squareApi from 'square-api-lib';
+import { databaseSsl } from './utils/db-tls.mjs';
 // S3 and SES on AWS SDK v3, with v2's call shapes (see the file)
 import { s3, ses } from './utils/aws-clients.mjs';
 
@@ -168,7 +169,7 @@ async function createClientDbConnection(clientId) {
       database: clientId, // Database name is the clientId
       user: dbCredentials.username,
       password: dbCredentials.password,
-      ssl: dbCredentials.ssl === 'true' ? { rejectUnauthorized: false } : false,
+      ssl: databaseSsl(dbCredentials),
       // 20s, not 10s: an Aurora cluster allowed to auto-pause (sandbox,
       // AuroraMinCapacity 0) takes ~15s to resume on the first connection.
       connectionTimeoutMillis: 20000,

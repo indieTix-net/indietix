@@ -96,6 +96,37 @@ const { S3Client, CreateBucketCommand, DeleteBucketCommand, ListObjectsV2Command
 const { SecretsManagerClient, GetSecretValueCommand, CreateSecretCommand, DeleteSecretCommand } = require('@aws-sdk/client-secrets-manager');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
+const { readFileSync: readRdsCaFile } = require('fs');
+
+// ---- DATABASE TLS ----
+// Database connections check Aurora's certificate, not just encrypt
+// (security review 2026-12, finding 10). Lambda's Node runtime ships
+// Amazon's certificate authorities, RDS's included, at
+// /var/runtime/ca-cert.pem. Without that file (off Lambda), or with
+// DB_TLS_VERIFY=false as an emergency switch, connections stay encrypted
+// without the check, as before.
+const RDS_CA_FILE = process.env.DB_TLS_CA_FILE || '/var/runtime/ca-cert.pem';
+let rdsCa;
+function databaseTls() {
+  if (rdsCa === undefined) {
+    try {
+      rdsCa = process.env.DB_TLS_VERIFY === 'false' ? null : readRdsCaFile(RDS_CA_FILE, 'utf8');
+    } catch {
+      rdsCa = null;
+      console.warn(`DB_TLS: ${RDS_CA_FILE} not found; the database certificate is not checked`);
+    }
+  }
+  return rdsCa ? { ca: rdsCa, rejectUnauthorized: true } : { rejectUnauthorized: false };
+}
+// TLS settings for a connection described by a credentials secret: always on
+// (with the certificate check) for an Aurora/RDS address, even when the
+// secret has no "ssl" flag (Liberty Hall's doesn't, so its connections were
+// unencrypted); otherwise on only when the secret says ssl "true".
+function databaseSsl(credentials) {
+  const host = String((credentials && credentials.host) || '');
+  return credentials && (credentials.ssl === 'true' || /\.rds\.amazonaws\.com$/i.test(host)) ? databaseTls() : false;
+}
+// ---- END DATABASE TLS ----
 
 // Initialize AWS clients
 const s3Client = new S3Client({ region: process.env.AWS_REGION || 'us-east-2' });
@@ -2159,7 +2190,7 @@ exports.handler = async (event, context) => {
       port: parseInt(dbCredentials.port || '5432'),
       user: dbCredentials.username,
       password: dbCredentials.password,
-      ssl: dbCredentials.ssl === 'true' ? { rejectUnauthorized: false } : false,
+      ssl: databaseSsl(dbCredentials),
       // 20s, not 10s: an Aurora cluster allowed to auto-pause (sandbox,
       // AuroraMinCapacity 0) takes ~15s to resume on the first connection.
       connectionTimeoutMillis: 20000,

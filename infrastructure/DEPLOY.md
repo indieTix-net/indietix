@@ -98,6 +98,14 @@ aws cloudformation deploy --region us-east-1 --stack-name indietix-prod-api-edge
   --parameter-overrides EnvPrefix=indietix-prod ApiOriginDomain=<Function URL host>
 ```
 
+## Database connections (TLS)
+
+Every function connects to Aurora with TLS and checks its certificate (`DATABASE TLS` block in each function; QRScanner's is `utils/db-tls.mjs`, and a test keeps the copies identical), using the Amazon certificate authorities that Lambda's Node runtime ships at `/var/runtime/ca-cert.pem` (RDS's regional roots included; checked for Node 22). TLS is always on for an `*.rds.amazonaws.com` host, whatever the secret's `ssl` flag says. Liberty Hall's secret has no `ssl` key, so until this ships its connections are unencrypted inside the VPC. Emergency switch: set `DB_TLS_VERIFY=false` on a function (merge into its env) to keep encryption but skip the certificate check.
+
+## Production roles (`prod-roles/`)
+
+One narrow IAM role per function, switched one function at a time. Steps in `prod-roles/README.md`.
+
 ## Support inbox (`support/`, `support/template.yaml`)
 
 Email to support@indietix.net gets filed under a ticket and a drafted reply; a person reviews, edits and sends every reply from the local inbox (`./support.sh`). Nothing is sent automatically, and the existing forwarding of support@ to Gmail is unchanged.
