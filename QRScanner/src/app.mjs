@@ -22,7 +22,7 @@ import { QRCodeProduct, initializeModelForClient, sequelize, Sequelize } from '.
 import { initializeModelForClient as initializeModelForClientOrder } from './models/order.mjs';
 import { initializeModelForClient as initializeClientModel } from './models/client.mjs';
 import { initializeModelForClient as initializeUserModel } from './models/user.mjs';
-import { encryptPasswordResetToken, decryptPasswordResetToken, isPasswordResetTokenValid, sealToken, openToken } from './utils/crypto-utils.mjs';
+import { sealToken, openToken } from './utils/crypto-utils.mjs';
 import { buildDataFilterWhereClause, normalizeEventType, eventExactPattern, eventContainsPattern } from './utils/data-filter-utils.mjs';
 import { LEGAL_PAGES, renderLegalPage } from './utils/legal.mjs';
 import { buildEventPages, EVENT_PAGES_FOLDER, ROBOTS_FILE, SITEMAP_FILE, sitemapXml } from './utils/event-pages.mjs';
@@ -84,7 +84,21 @@ const secretsClient = new SecretsManagerClient({ region: process.env.AWS_REGION 
  * @param {string} clientId - The client ID used to construct the secret name
  * @returns {Promise<Object>} - Database credentials object
  */
+// ---- RESERVED CLIENT IDS ----
+// Names that are database logins or databases but never venues. "indietix"
+// is the superuser login the nightly jobs use; without this, a public page
+// given ?client=indietix made QRScanner open a superuser connection (it then
+// failed only because that database has no Client table).
+const RESERVED_CLIENT_IDS = new Set(['indietix', 'postgres', 'rdsadmin', 'template0', 'template1']);
+export function isReservedClientId(clientId) {
+  return RESERVED_CLIENT_IDS.has(String(clientId || '').toLowerCase());
+}
+// ---- END RESERVED CLIENT IDS ----
+
 async function getDatabaseCredentials(clientId) {
+  if (!clientId || !/^[A-Za-z0-9]+$/.test(String(clientId)) || isReservedClientId(clientId)) {
+    throw new Error(`Not a venue: ${String(clientId).slice(0, 40)}`);
+  }
   try {
     const secretName = `indieTix/rds/clients/${clientId}/credentials`;
     
@@ -671,6 +685,23 @@ app.post('/api/login', async (req, res) => {
   }
 });
 
+// ---- PASSWORD RESET ----
+// Reset links are sealed tokens (AES-GCM: can't be read or altered; the old
+// AES-CBC links could be bit-flipped to aim at a similar email). Each names
+// one login (Users.ID), expires in 30 minutes, and carries a fingerprint of
+// that login's current password hash, so a link stops working once it has
+// been used (or the password changed some other way). A reset changes only
+// that login, never every login that shares the email.
+const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000;
+const PASSWORD_RESET_PURPOSE = 'password-reset';
+export const MIN_PASSWORD_LENGTH = 10;
+function passwordResetKey(secret) {
+  return crypto.createHash('sha256').update(`indietix-password-reset:${secret}`).digest();
+}
+function passwordFingerprint(hash) {
+  return crypto.createHash('sha256').update(String(hash || '')).digest('base64url').slice(0, 16);
+}
+
 // Forgot Password endpoint - sends reset email
 app.post('/api/forgot-password', async (req, res) => {
   const { email, clientId } = req.body;
@@ -690,11 +721,12 @@ app.post('/api/forgot-password', async (req, res) => {
     
     // Get client configuration for email settings and password reset secret
     await getClientConfiguration(clientPool, clientId);
+    if (!globalConfig.PASSWORD_RESET_SECRET) throw new Error('PASSWORD_RESET_SECRET is not set for this venue');
     
-    // Check if user exists with this email
+    // Every login with this email (families and small venues share one)
     const userResult = await clientPool.query(
-      'SELECT * FROM "Users" WHERE "Email" = $1',
-      [email]
+      'SELECT "ID", "Username", "FirstName", "Password" FROM "Users" WHERE lower("Email") = lower($1) ORDER BY "ID"',
+      [String(email).trim()]
     );
     
     if (userResult.rows.length === 0) {
@@ -706,23 +738,24 @@ app.post('/api/forgot-password', async (req, res) => {
       });
     }
     
-    const user = userResult.rows[0];
-    
-    // Generate encrypted reset token
-    const resetToken = encryptPasswordResetToken(email, globalConfig.PASSWORD_RESET_SECRET);
-    
-    // Build reset URL
-    const resetUrl = `${globalConfig.STATIC_WEBSITE_URL}/reset-password.html?token=${resetToken}&client=${clientId}`;
+    // One link per login, each changing only that login
+    const key = passwordResetKey(globalConfig.PASSWORD_RESET_SECRET);
+    const links = userResult.rows.map(user => {
+      const resetToken = sealToken({ p: PASSWORD_RESET_PURPOSE, c: clientId, u: user.ID, f: passwordFingerprint(user.Password) }, key, PASSWORD_RESET_TTL_MS);
+      const url = `${globalConfig.STATIC_WEBSITE_URL}/reset-password.html?token=${encodeURIComponent(resetToken)}&client=${encodeURIComponent(clientId)}`;
+      return userResult.rows.length > 1 ? `Login "${user.Username}":\n${url}` : url;
+    });
+    const firstName = userResult.rows.length === 1 && userResult.rows[0].FirstName ? ` ${userResult.rows[0].FirstName}` : '';
     
     // Send email with reset link
     const emailBody = `
-Hello ${user.FirstName},
+Hello${firstName},
 
 You requested a password reset for your account. Click the link below to reset your password:
 
-${resetUrl}
+${links.join('\n\n')}
 
-This link will expire in 30 minutes.
+This link will expire in 30 minutes and works once.
 
 If you didn't request this reset, please ignore this email.
 
@@ -773,6 +806,13 @@ app.post('/api/reset-password', async (req, res) => {
       message: 'Passwords do not match'
     });
   }
+
+  if (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH || password.length > 200) {
+    return res.status(400).json({
+      success: false,
+      message: `Use a password of at least ${MIN_PASSWORD_LENGTH} characters.`
+    });
+  }
   
   let clientPool;
   
@@ -782,49 +822,44 @@ app.post('/api/reset-password', async (req, res) => {
     
     // Get client configuration for password reset secret
     await getClientConfiguration(clientPool, clientId);
+    const payload = globalConfig.PASSWORD_RESET_SECRET
+      ? openToken(token, passwordResetKey(globalConfig.PASSWORD_RESET_SECRET), PASSWORD_RESET_PURPOSE)
+      : null;
     
-    // Decrypt token
-    const decrypted = decryptPasswordResetToken(token, globalConfig.PASSWORD_RESET_SECRET);
-    
-    if (!decrypted) {
+    if (!payload || payload.c !== clientId || !Number.isInteger(payload.u)) {
       await clientPool.end();
       return res.status(400).json({
         success: false,
-        message: 'Invalid or expired reset link'
+        message: 'Invalid or expired reset link. Request a new one.'
       });
     }
-    
-    // Verify email matches and token is still valid (30 minutes)
-    if (decrypted.email !== email) {
+
+    const { rows } = await clientPool.query('SELECT "ID", "Email", "Password" FROM "Users" WHERE "ID" = $1', [payload.u]);
+    const user = rows[0];
+    // Same answer for a used link, a changed password and a wrong email
+    if (!user || passwordFingerprint(user.Password) !== payload.f
+        || String(user.Email || '').trim().toLowerCase() !== String(email).trim().toLowerCase()) {
       await clientPool.end();
       return res.status(400).json({
         success: false,
-        message: 'Email does not match reset request'
-      });
-    }
-    
-    if (!isPasswordResetTokenValid(decrypted.timestamp)) {
-      await clientPool.end();
-      return res.status(400).json({
-        success: false,
-        message: 'Reset link has expired'
+        message: 'This reset link has already been used, has expired, or is for a different email. Request a new one.'
       });
     }
     
     // Hash new password
     const hashedPassword = await bcrypt.hash(password, 10);
     
-    // Update password in database
+    // Only this login, and only if nobody used the link in the meantime
     const updateResult = await clientPool.query(
-      'UPDATE "Users" SET "Password" = $1, "UpdatedDate" = $2 WHERE "Email" = $3 RETURNING "ID"',
-      [hashedPassword, new Date(), email]
+      'UPDATE "Users" SET "Password" = $1, "UpdatedDate" = $2 WHERE "ID" = $3 AND "Password" = $4 RETURNING "ID"',
+      [hashedPassword, new Date(), user.ID, user.Password]
     );
     
     if (updateResult.rows.length === 0) {
       await clientPool.end();
-      return res.status(404).json({
+      return res.status(400).json({
         success: false,
-        message: 'User not found'
+        message: 'This reset link has already been used. Request a new one.'
       });
     }
     
@@ -844,6 +879,7 @@ app.post('/api/reset-password', async (req, res) => {
     });
   }
 });
+// ---- END PASSWORD RESET ----
 
 // User Management Endpoints (Client-only access)
 
@@ -1346,11 +1382,14 @@ app.post('/api/presigned-upload', requireAuth, requirePermission('edit'), async 
       });
     }
     
-    // Validate content type is an image
-    if (contentType && !contentType.startsWith('image/')) {
+    // Poster images only, and the upload must be sent as that type (S3
+    // stores and serves whatever type the link was signed for). No SVG:
+    // it can carry script.
+    const UPLOAD_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
+    if (!UPLOAD_TYPES[contentType]) {
       return res.status(400).json({
         success: false,
-        error: 'Only image files are allowed'
+        error: 'Only JPEG, PNG, WebP or GIF images are allowed'
       });
     }
     
@@ -1368,8 +1407,10 @@ app.post('/api/presigned-upload', requireAuth, requirePermission('edit'), async 
 
     console.log(`Generating presigned upload URL for: ${fileName}`);
     
-    // Create safe filename
-    const safeFilename = fileName.replace(/[^a-z0-9.-]/gi, '_');
+    // Safe name, plus a random part so one upload can't replace another
+    // poster that has the same name
+    const baseName = String(fileName).replace(/\.[A-Za-z0-9]{1,5}$/, '').replace(/[^a-z0-9.-]/gi, '_').slice(0, 120) || 'poster';
+    const safeFilename = `${baseName}_${crypto.randomBytes(6).toString('hex')}.${UPLOAD_TYPES[contentType]}`;
     const s3Key = `${UPLOAD_FOLDER}/${safeFilename}`;
     const bucketName = globalConfig.S3_BUCKET_PREFIX+req.user.username.toLowerCase();
     
@@ -1378,7 +1419,7 @@ app.post('/api/presigned-upload', requireAuth, requirePermission('edit'), async 
       Bucket: bucketName,
       Key: s3Key,
       Expires: 300, // URL expires in 5 minutes
-      ContentType: contentType || 'image/jpeg'
+      ContentType: contentType
     };
     
     const uploadUrl = await s3.getSignedUrlPromise('putObject', params);
@@ -3878,6 +3919,9 @@ app.get('/square/oauth/callback', async (req, res) => {
     if (appSecret.webhook_signature_key && appSecret.webhook_url) {
       update.SQUARE_SIGNATURE_KEY = appSecret.webhook_signature_key;
       update.SQUARE_WEBHOOK_URL = appSecret.webhook_url;
+      // With the key and URL in hand, check every webhook's signature
+      // (security review 2026-12, finding 11)
+      update.ENV_TYPE = 'prod';
     }
     // A venue with one active location gets it filled in, as bootstrap.sh
     // does for a personal token; with several, they pick in Client Settings.
@@ -9021,12 +9065,23 @@ app.get('/api/privacy/requests', requireAuth, requireClientAuth, async (req, res
 // /api/marketing/email-contacts routes above) and this public signup page.
 
 function isValidClientId(clientId) {
-  return typeof clientId === 'string' && /^[A-Za-z0-9]+$/.test(clientId);
+  return typeof clientId === 'string' && /^[A-Za-z0-9]+$/.test(clientId) && !isReservedClientId(clientId);
 }
 
+// ---- EMAIL LIST CONFIRMATION ----
 // A patron scans a QR code at the box office -> lands on email-signup.html
-// -> POSTs here. No token needed (unlike opt-in, there's no order to tie
-// this to -- it's a fresh, self-identified signup).
+// -> POSTs here. Nobody is added (or re-added after unsubscribing) until they
+// click the link emailed to that address: anyone can type any address, and a
+// person who unsubscribed must not be put back by someone else. The link is a
+// sealed token (venue + email, 7 days); clicking it again is harmless.
+const EMAIL_SIGNUP_PURPOSE = 'email-signup';
+const EMAIL_SIGNUP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+function emailSignupKey(config) {
+  const secret = config.PASSWORD_RESET_SECRET || config.JWT_SECRET;
+  if (!secret) throw new Error('venue has no PASSWORD_RESET_SECRET or JWT_SECRET');
+  return crypto.createHash('sha256').update(`indietix-email-signup:${secret}`).digest();
+}
+
 app.post('/api/public/email-signup', async (req, res) => {
   const { client: clientId, email } = req.body;
 
@@ -9034,7 +9089,7 @@ app.post('/api/public/email-signup', async (req, res) => {
     return res.status(400).json({ success: false, message: 'Invalid client' });
   }
   const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
-  if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+  if (!normalizedEmail || normalizedEmail.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
     return res.status(400).json({ success: false, message: 'A valid email address is required' });
   }
 
@@ -9042,37 +9097,67 @@ app.post('/api/public/email-signup', async (req, res) => {
   try {
     clientPool = await createClientDbConnection(clientId);
     const clientConfig = await getClientConfiguration(clientPool, clientId);
+    const venueName = clientConfig.WEB_HEADER_COMPANY || null;
 
     const existing = await clientPool.query(
-      `SELECT "ID", "Status" FROM "MarketingEmailContact" WHERE "Email" = $1`,
+      `SELECT "Status" FROM "MarketingEmailContact" WHERE "Email" = $1`,
       [normalizedEmail]
     );
+    await clientPool.end();
+    clientPool = null;
 
-    if (existing.rows.length > 0) {
-      // Already on the list and active -- idempotent, no error. If they'd
-      // previously unsubscribed, re-activate (this is a fresh, voluntary
-      // signup, same as opt-in's resubscribe handling).
-      await clientPool.query(
-        `UPDATE "MarketingEmailContact" SET "Status" = 'active' WHERE "ID" = $1`,
-        [existing.rows[0].ID]
-      );
-    } else {
-      const unsubscribeToken = crypto.randomBytes(16).toString('base64url');
-      await clientPool.query(
-        `INSERT INTO "MarketingEmailContact" ("Email", "Status", "UnsubscribeToken")
-         VALUES ($1, 'active', $2)`,
-        [normalizedEmail, unsubscribeToken]
+    // Already on the list: nothing to confirm. Same answer either way, so
+    // the page doesn't reveal who is on the list.
+    if (existing.rows[0]?.Status !== 'active') {
+      const token = sealToken({ p: EMAIL_SIGNUP_PURPOSE, c: clientId, e: normalizedEmail }, emailSignupKey(clientConfig), EMAIL_SIGNUP_TTL_MS);
+      const link = `${clientConfig.STATIC_WEBSITE_URL}/email-signup.html?client=${encodeURIComponent(clientId)}&confirm=${encodeURIComponent(token)}`;
+      const name = venueName || 'the venue';
+      await sendEmailWithMultipleAttachments(
+        clientConfig.SENDER_EMAIL || clientConfig.EMAIL_FROM || 'noreply@indietix.net',
+        normalizedEmail,
+        `Confirm your email for ${name}`,
+        `Hello,\n\nSomeone (hopefully you) asked to get show updates from ${name} at this address. To confirm, open this link:\n\n${link}\n\nIf this wasn't you, ignore this email and you won't be added.\n`,
+        []
       );
     }
-
-    await clientPool.end();
-    return res.json({ success: true, venueName: clientConfig.WEB_HEADER_COMPANY || null });
+    return res.json({ success: true, confirmationSent: true, venueName });
   } catch (error) {
     console.error('Error handling email signup:', error);
     if (clientPool) await clientPool.end();
     return res.status(500).json({ success: false, message: 'Something went wrong. Please try again.' });
   }
 });
+
+// The link from that email: adds the address, or re-activates it.
+app.post('/api/public/email-signup/confirm', async (req, res) => {
+  const { client: clientId, token } = req.body || {};
+  if (!isValidClientId(clientId) || typeof token !== 'string' || token.length > 1000) {
+    return res.status(400).json({ success: false, message: 'That confirmation link is not valid.' });
+  }
+  let clientPool;
+  try {
+    clientPool = await createClientDbConnection(clientId);
+    const clientConfig = await getClientConfiguration(clientPool, clientId);
+    const payload = openToken(token, emailSignupKey(clientConfig), EMAIL_SIGNUP_PURPOSE);
+    if (!payload || payload.c !== clientId || typeof payload.e !== 'string') {
+      await clientPool.end();
+      return res.status(400).json({ success: false, message: 'That confirmation link is not valid or has expired. Sign up again to get a new one.' });
+    }
+    await clientPool.query(
+      `INSERT INTO "MarketingEmailContact" ("Email", "Status", "UnsubscribeToken")
+       VALUES ($1, 'active', $2)
+       ON CONFLICT ("Email") DO UPDATE SET "Status" = 'active'`,
+      [payload.e, crypto.randomBytes(16).toString('base64url')]
+    );
+    await clientPool.end();
+    return res.json({ success: true, venueName: clientConfig.WEB_HEADER_COMPANY || null });
+  } catch (error) {
+    console.error('Error confirming email signup:', error);
+    if (clientPool) await clientPool.end();
+    return res.status(500).json({ success: false, message: 'Something went wrong. Please try again.' });
+  }
+});
+// ---- END EMAIL LIST CONFIRMATION ----
 
 // One-click unsubscribe, reached from an email footer link. A GET with a
 // side effect is intentional here -- CAN-SPAM requires unsubscribing to be

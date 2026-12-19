@@ -117,7 +117,7 @@ test('POST /api/presigned-upload: sanitizes the filename and respects an optiona
     token: ctx.clientToken, body: { fileName: 'my poster!!.jpg', contentType: 'image/jpeg', folder: 'movie-posters' }
   });
   assert.equal(status, 200);
-  assert.match(json.fileUrl, /movie-posters\/my_poster__\.jpg$/);
+  assert.match(json.fileUrl, /movie-posters\/my_poster___[0-9a-f]{12}\.jpg$/);
 });
 
 test('POST /api/presigned-upload: refuses any folder but movie-posters (e.g. tickets-out, where ticket PDFs live)', async () => {
@@ -132,7 +132,20 @@ test('POST /api/presigned-upload: with no folder given, still lands in movie-pos
     token: ctx.clientToken, body: { fileName: 'poster.jpg', contentType: 'image/jpeg' }
   });
   assert.equal(status, 200);
-  assert.match(json.fileUrl, /movie-posters\/poster\.jpg$/);
+  assert.match(json.fileUrl, /movie-posters\/poster_[0-9a-f]{12}\.jpg$/);
+});
+
+// Security review 2026-12, finding 9
+test('POST /api/presigned-upload: a type is required, SVG is refused, and two uploads of one name never collide', async () => {
+  for (const contentType of [undefined, 'image/svg+xml', 'text/html']) {
+    const { status } = await ctx.request('POST', '/api/presigned-upload', { token: ctx.clientToken, body: { fileName: 'p.jpg', contentType } });
+    assert.equal(status, 400, String(contentType));
+  }
+  const a = await ctx.request('POST', '/api/presigned-upload', { token: ctx.clientToken, body: { fileName: 'same.png', contentType: 'image/png' } });
+  const b = await ctx.request('POST', '/api/presigned-upload', { token: ctx.clientToken, body: { fileName: 'same.png', contentType: 'image/png' } });
+  assert.equal(a.status, 200);
+  assert.notEqual(a.json.fileUrl, b.json.fileUrl);
+  assert.match(a.json.fileUrl, /\/same_[0-9a-f]{12}\.png$/);
 });
 
 test('POST /api/presigned-upload: an S3 signing failure surfaces as a 500, not a silent success', async () => {

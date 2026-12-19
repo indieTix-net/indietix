@@ -1307,7 +1307,11 @@ async function insertClientRecord(dbConfig, clientUsername, clientData) {
     
    // Create configuration JSON
     const configuration = {
-      "ENV_TYPE": clientData.env_type || "dev",
+      // "prod" = getSquareOrders checks every webhook's Square signature. On
+      // whenever the venue arrives with a signature key and webhook URL to
+      // check against; without them, checking would refuse every order, so
+      // "dev" until they're set (QRScanner's Connect Square sets "prod").
+      "ENV_TYPE": clientData.env_type || (clientData.square_signature_key && clientData.square_webhook_url ? "prod" : "dev"),
       "SQUARE_ACCESS_TOKEN": clientData.square_access_token,
       "SQUARE_SIGNATURE_KEY": clientData.square_signature_key,
       "SQUARE_WEBHOOK_URL": clientData.square_webhook_url || "", // this deployment's own webhook endpoint (square-queue-forwarder's ApiEndpoint output); optional at onboarding, bootstrap.sh passes it -- was hardcoded to production's URL, found 2026-10-27 during a real bootstrap verification run

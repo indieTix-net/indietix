@@ -1,6 +1,6 @@
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer, stopTestServer } from './helpers/testServer.mjs';
+import { startTestServer, stopTestServer, sesHandlers } from './helpers/testServer.mjs';
 
 let ctx;
 
@@ -15,34 +15,65 @@ beforeEach(async () => {
 
 // ---- POST /api/public/email-signup ----
 
-test('POST /api/public/email-signup: a new email is added as active', async () => {
-  const { status, json } = await ctx.request('POST', '/api/public/email-signup', {
-    body: { client: ctx.clientId, email: 'New.Fan@Example.com' }
-  });
+// Signing up only emails a confirmation link; the address is added (or
+// re-activated) when that link is opened (security review 2026-12, finding 8).
+function decodeQuotedPrintable(str) {
+  return str.replace(/=\r?\n/g, '').replace(/=([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+}
+async function signUp(email) {
+  const sent = [];
+  sesHandlers.sendRawEmail = async (params) => { sent.push(decodeQuotedPrintable(params.RawMessage.Data.toString('utf8'))); return { MessageId: 'mock-id' }; };
+  const res = await ctx.request('POST', '/api/public/email-signup', { body: { client: ctx.clientId, email } });
+  const match = sent[0] && sent[0].match(/confirm=([^&\s]+)/);
+  return { ...res, sent, token: match ? decodeURIComponent(match[1]) : null };
+}
+const confirm = (token) => ctx.request('POST', '/api/public/email-signup/confirm', { body: { client: ctx.clientId, token } });
+const contact = async (email) => (await ctx.pgClient.query(`SELECT * FROM "MarketingEmailContact" WHERE "Email" = $1`, [email])).rows;
+
+test('POST /api/public/email-signup: a new email gets a confirmation link and is added only once it is opened', async () => {
+  const { status, json, sent, token } = await signUp('New.Fan@Example.com');
   assert.equal(status, 200);
   assert.equal(json.success, true);
+  assert.equal(json.confirmationSent, true);
   assert.equal(json.venueName, 'Liberty Hall');
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /^To: new\.fan@example\.com/m);
+  assert.ok(token);
+  assert.equal((await contact('new.fan@example.com')).length, 0, 'not added before confirming');
 
-  const row = await ctx.pgClient.query(`SELECT * FROM "MarketingEmailContact" WHERE "Email" = 'new.fan@example.com'`);
-  assert.equal(row.rows.length, 1, 'email should be normalized to lowercase/trimmed');
-  assert.equal(row.rows[0].Status, 'active');
+  const confirmed = await confirm(token);
+  assert.equal(confirmed.status, 200);
+  const rows = await contact('new.fan@example.com');
+  assert.equal(rows.length, 1, 'email normalized to lowercase/trimmed');
+  assert.equal(rows[0].Status, 'active');
+  assert.equal((await confirm(token)).status, 200, 'opening the link again is harmless');
+  assert.equal((await contact('new.fan@example.com')).length, 1);
 });
 
-test('POST /api/public/email-signup: signing up again is idempotent, no duplicate row', async () => {
-  await ctx.request('POST', '/api/public/email-signup', { body: { client: ctx.clientId, email: 'again@example.com' } });
-  const { status } = await ctx.request('POST', '/api/public/email-signup', { body: { client: ctx.clientId, email: 'again@example.com' } });
+test('POST /api/public/email-signup: an address already on the list gets no email and the same answer', async () => {
+  await ctx.pgClient.query(`INSERT INTO "MarketingEmailContact" ("Email", "Status", "UnsubscribeToken") VALUES ('again@example.com', 'active', 'tok-again')`);
+  const { status, json, sent } = await signUp('again@example.com');
   assert.equal(status, 200);
-  const rows = await ctx.pgClient.query(`SELECT * FROM "MarketingEmailContact" WHERE "Email" = 'again@example.com'`);
-  assert.equal(rows.rows.length, 1);
+  assert.equal(json.confirmationSent, true);
+  assert.equal(sent.length, 0);
 });
 
-test('POST /api/public/email-signup: re-signing up after unsubscribing re-activates the existing row', async () => {
+test('POST /api/public/email-signup: someone who unsubscribed is not put back until they confirm', async () => {
   await ctx.pgClient.query(`INSERT INTO "MarketingEmailContact" ("Email", "Status", "UnsubscribeToken") VALUES ('returning@example.com', 'unsubscribed', 'tok-returning')`);
-  const { status } = await ctx.request('POST', '/api/public/email-signup', { body: { client: ctx.clientId, email: 'returning@example.com' } });
-  assert.equal(status, 200);
-  const row = await ctx.pgClient.query(`SELECT * FROM "MarketingEmailContact" WHERE "Email" = 'returning@example.com'`);
-  assert.equal(row.rows[0].Status, 'active');
-  assert.equal(row.rows[0].UnsubscribeToken, 'tok-returning', 'resubscribe reuses the existing row/token, does not re-create it');
+  const { token } = await signUp('returning@example.com');
+  assert.equal((await contact('returning@example.com'))[0].Status, 'unsubscribed');
+  await confirm(token);
+  const row = (await contact('returning@example.com'))[0];
+  assert.equal(row.Status, 'active');
+  assert.equal(row.UnsubscribeToken, 'tok-returning', 'resubscribe reuses the existing row/token');
+});
+
+test('POST /api/public/email-signup/confirm: a garbage or altered token is refused', async () => {
+  assert.equal((await confirm('not-a-token')).status, 400);
+  const { token } = await signUp('altered@example.com');
+  const raw = Buffer.from(token, 'base64url'); raw[raw.length - 1] ^= 1;
+  assert.equal((await confirm(raw.toString('base64url'))).status, 400);
+  assert.equal((await contact('altered@example.com')).length, 0);
 });
 
 test('POST /api/public/email-signup: an invalid email is rejected with 400', async () => {
