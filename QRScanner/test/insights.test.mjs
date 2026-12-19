@@ -56,6 +56,23 @@ test('POST /api/insights/query: happy path generates SQL, runs it, and returns a
   }
 });
 
+test('POST /api/insights/query: both Claude calls carry the venue\'s own ANTHROPIC_API_KEY (per-request settings)', async () => {
+  installAnthropicMock({ sqlText: `SELECT COUNT(*) FROM "QRCodeProduct"`, answerText: 'None yet.' });
+  const mocked = globalThis.fetch;
+  const keys = [];
+  globalThis.fetch = async (url, opts) => {
+    if (url === 'https://api.anthropic.com/v1/messages') keys.push(opts.headers['x-api-key']);
+    return mocked(url, opts);
+  };
+  try {
+    const { status } = await ctx.request('POST', '/api/insights/query', { token: ctx.clientToken, body: { question: 'How many tickets?' } });
+    assert.equal(status, 200);
+    assert.deepEqual(keys, ['test-anthropic-key', 'test-anthropic-key']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('POST /api/insights/query: missing question is a 400', async () => {
   const { status } = await ctx.request('POST', '/api/insights/query', { token: ctx.clientToken, body: {} });
   assert.equal(status, 400);
