@@ -101,3 +101,32 @@ test('requireClientAuth: the client itself can access a client-only route', asyn
   const { status } = await ctx.request('GET', '/api/users', { token: ctx.clientToken });
   assert.equal(status, 200);
 });
+
+// ---- Security review 2026-12, finding 7: live login check ----
+
+test('a removed staff login stops working on its next request', async () => {
+  const { id, token } = await ctx.insertUser({ username: 'leaver', permissions: { view: true, edit: false, checkIn: true, marketing: false, admin: false } });
+  assert.equal((await ctx.request('GET', '/api/products', { token })).status, 200);
+  await ctx.pgClient.query('DELETE FROM "Users" WHERE "ID" = $1', [id]);
+  const after = await ctx.request('GET', '/api/products', { token });
+  assert.equal(after.status, 401);
+  assert.match(after.json.message, /log in again/);
+});
+
+test('a staff login whose password changed stops working', async () => {
+  const { id, token } = await ctx.insertUser({ username: 'pwchange', permissions: { view: true, edit: false, checkIn: true, marketing: false, admin: false } });
+  await ctx.pgClient.query(`UPDATE "Users" SET "Password" = 'a-different-hash' WHERE "ID" = $1`, [id]);
+  assert.equal((await ctx.request('GET', '/api/products', { token })).status, 401);
+});
+
+test('permission changes apply on the next request, not the next login', async () => {
+  const { id, token } = await ctx.insertUser({ username: 'demoted', permissions: { view: true, edit: false, checkIn: true, marketing: false, admin: false } });
+  assert.equal((await ctx.request('GET', '/api/products', { token })).status, 200);
+  await ctx.pgClient.query(`UPDATE "Users" SET "Permissions" = $1 WHERE "ID" = $2`, [JSON.stringify({ view: false, edit: false, checkIn: false, marketing: false, admin: false }), id]);
+  assert.equal((await ctx.request('GET', '/api/products', { token })).status, 403);
+});
+
+test('a token without the login fingerprint (issued before this check) is refused', async () => {
+  const legacy = ctx.signToken({ userType: 'client', sv: undefined });
+  assert.equal((await ctx.request('GET', '/api/client', { token: legacy })).status, 401);
+});

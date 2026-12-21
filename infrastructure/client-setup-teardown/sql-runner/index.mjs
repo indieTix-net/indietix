@@ -8,6 +8,9 @@
 // access for a local psql session.
 import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
 import pg from 'pg';
+// Database TLS (Aurora's certificate checked): the shared db-tls package
+// (security review 2026-12, finding 10).
+import { databaseSsl } from 'db-tls';
 
 const { Pool } = pg;
 const secretsClient = new SecretsManagerClient({ region: process.env.AWS_REGION });
@@ -28,7 +31,7 @@ export const handler = async (event) => {
     database: event.database,
     user: creds.username,
     password: creds.password,
-    ssl: creds.ssl === 'true' ? { rejectUnauthorized: false } : false,
+    ssl: databaseSsl(creds),
     connectionTimeoutMillis: 20000 // covers an auto-paused sandbox cluster resuming (~15s)
   });
 

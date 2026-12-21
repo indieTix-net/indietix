@@ -68,8 +68,21 @@ async function requestResetToken(email) {
   await ctx.request('POST', '/api/forgot-password', { body: { email, clientId: ctx.clientId } });
   const decoded = decodeQuotedPrintable(captured.RawMessage.Data.toString('utf8'));
   const match = decoded.match(/token=([^&\s]+)/);
-  return match ? match[1] : null;
+  return match ? decodeURIComponent(match[1]) : null;
 }
+
+async function requestResetTokens(email) {
+  let captured;
+  sesHandlers.sendRawEmail = async (params) => { captured = params; return { MessageId: 'mock-id' }; };
+  await ctx.request('POST', '/api/forgot-password', { body: { email, clientId: ctx.clientId } });
+  const decoded = decodeQuotedPrintable(captured.RawMessage.Data.toString('utf8'));
+  return [...decoded.matchAll(/token=([^&\s]+)/g)].map(m => decodeURIComponent(m[1]));
+}
+
+const reset = (token, email, password = 'new-password-123') => ctx.request('POST', '/api/reset-password', {
+  body: { token, email, password, repeatPassword: password, clientId: ctx.clientId }
+});
+const login = (username, password) => ctx.request('POST', '/api/login', { body: { username, password, clientId: ctx.clientId } });
 
 test('POST /api/reset-password: a valid token resets the password', async () => {
   await ctx.insertUser({ username: 'resetter1', email: 'resetter1@example.com', password: 'old-password' });
@@ -113,21 +126,63 @@ test('POST /api/reset-password: a token issued for a different email is rejected
   await ctx.insertUser({ username: 'resetter2', email: 'resetter2@example.com' });
   const token = await requestResetToken('resetter2@example.com');
 
-  const { status, json } = await ctx.request('POST', '/api/reset-password', {
-    body: { token, email: 'someone-else@example.com', password: 'new-pw-12345', repeatPassword: 'new-pw-12345', clientId: ctx.clientId }
-  });
+  const { status, json } = await reset(token, 'someone-else@example.com');
   assert.equal(status, 400);
-  assert.match(json.message, /does not match/);
+  assert.match(json.message, /different email/);
 });
 
-test('POST /api/reset-password: a valid token for a now-deleted user returns 404', async () => {
+test('POST /api/reset-password: a valid token for a now-deleted user is refused', async () => {
   await ctx.insertUser({ username: 'resetter3', email: 'resetter3@example.com' });
   const token = await requestResetToken('resetter3@example.com');
   await ctx.pgClient.query(`DELETE FROM "Users" WHERE "Email" = 'resetter3@example.com'`);
 
-  const { status, json } = await ctx.request('POST', '/api/reset-password', {
-    body: { token, email: 'resetter3@example.com', password: 'new-pw-12345', repeatPassword: 'new-pw-12345', clientId: ctx.clientId }
-  });
-  assert.equal(status, 404);
-  assert.equal(json.message, 'User not found');
+  const { status } = await reset(token, 'resetter3@example.com');
+  assert.equal(status, 400);
+});
+
+// ---- security review 2026-12, finding 4 ----
+
+test('POST /api/reset-password: a link works once', async () => {
+  await ctx.insertUser({ username: 'once', email: 'once@example.com', password: 'old-password' });
+  const token = await requestResetToken('once@example.com');
+  assert.equal((await reset(token, 'once@example.com', 'first-new-password')).status, 200);
+  const again = await reset(token, 'once@example.com', 'second-new-password');
+  assert.equal(again.status, 400);
+  assert.match(again.json.message, /already been used/);
+  assert.equal((await login('once', 'first-new-password')).status, 200);
+});
+
+test('POST /api/reset-password: an altered token is refused (sealed, not bit-flippable)', async () => {
+  await ctx.insertUser({ username: 'flip', email: 'flip@example.com' });
+  const token = await requestResetToken('flip@example.com');
+  const raw = Buffer.from(token, 'base64url');
+  raw[raw.length - 1] ^= 1;
+  const { status, json } = await reset(raw.toString('base64url'), 'flip@example.com');
+  assert.equal(status, 400);
+  assert.match(json.message, /Invalid or expired/);
+});
+
+test('POST /api/reset-password: shorter than 10 characters is refused', async () => {
+  await ctx.insertUser({ username: 'shorty', email: 'shorty@example.com' });
+  const token = await requestResetToken('shorty@example.com');
+  const { status, json } = await reset(token, 'shorty@example.com', 'short12');
+  assert.equal(status, 400);
+  assert.match(json.message, /at least 10/);
+});
+
+test('POST /api/reset-password: logins sharing an email each get their own link, and a reset changes only one', async () => {
+  await ctx.insertUser({ username: 'shared-a', email: 'shared@example.com', password: 'password-a-old' });
+  await ctx.insertUser({ username: 'shared-b', email: 'Shared@example.com', password: 'password-b-old' });
+  const tokens = await requestResetTokens('shared@example.com');
+  assert.equal(tokens.length, 2);
+  assert.equal((await reset(tokens[0], 'shared@example.com', 'password-a-new')).status, 200);
+  assert.equal((await login('shared-a', 'password-a-new')).status, 200);
+  assert.equal((await login('shared-b', 'password-b-old')).status, 200, 'the other login is untouched');
+});
+
+test('POST /api/reset-password: an old-style (AES-CBC) link is refused', async () => {
+  await ctx.insertUser({ username: 'oldlink', email: 'oldlink@example.com' });
+  const old = Buffer.from('00112233445566778899aabbccddeeff:' + 'ab'.repeat(32)).toString('base64url');
+  const { status } = await reset(old, 'oldlink@example.com');
+  assert.equal(status, 400);
 });

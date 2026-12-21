@@ -58,23 +58,21 @@ Every client has a `Client.configuration` JSON blob — this is how almost all p
 5. **Read it** wherever it's needed — `clientConfig.YOUR_NEW_FIELD` — remembering the project-wide convention that config values are sometimes JSON booleans and sometimes JSON strings depending on how they were written, so a boolean-like field should check both `=== true` and `=== 'true'` (see `SEND_SMS` for the established pattern).
 6. Deploy whichever Lambdas actually read the new field, using Example 1's flow.
 
-## Example 4: update a shared Lambda layer
+## Example 4: update a shared package (the shared layer)
 
-`sms-utils`, `ticket-pdf-lib` and `square-api-lib` are real npm packages (their own folders), built into Lambda layers and attached to every Lambda that uses them — not copy-pasted per-repo. Changing one means rebuilding the layer, then re-attaching it to each consumer so they actually pick up the new version (an attached layer version doesn't auto-update).
+`sms-utils`, `ticket-pdf-lib`, `square-api-lib` and `db-tls` are real npm packages (their own folders). They ship together in one Lambda layer, `indietixShared`, attached to every function that uses any of them (see `shared-layer/README.md`). Changing one means rebuilding that layer, then attaching the new version to each consumer, since an attached layer version doesn't update itself.
 
 ```bash
 cd sms-utils
 # make your change in src/
 cd ../infrastructure
-./deploy.sh deploy-layer sms-utils-qrscanner      # builds + publishes a new layer version
-./deploy.sh attach-layer sms-utils-qrscanner      # attaches it to QRScanner's function
-./deploy.sh attach-layer sms-utils-get-square-orders
-./deploy.sh attach-layer sms-utils-sms-opt-in-opt-out
+./deploy.sh deploy-layer shared-layer                       # builds + publishes a new version
+./deploy.sh attach-layer shared-layer-QRScanner             # one per consuming function
+./deploy.sh attach-layer shared-layer-getSquareOrders
+./deploy.sh status                                          # flags any function still on an older version
 ```
 
-Why three separate `attach-layer` calls for one `deploy-layer`: `sms-utils` is one package but three different Lambdas consume it (see `infrastructure/lib/repo-config.sh` — `sms-utils-qrscanner`, `sms-utils-get-square-orders`, `sms-utils-sms-opt-in-opt-out` all share the same `LAYER_NAME`, built from the same source). One publish, multiple attaches — `./deploy.sh status` will flag any function still running an older layer version than what's published, if you want to double check nothing got missed.
-
-`square-api-lib` works the same way, with four production consumers (plus the bootstrap-only squareTokenRefresher, which bootstrap.sh wires itself): `./deploy.sh deploy-layer square-api-lib`, then `attach-layer` for `square-api-lib` (expireQRCodeSquareModifiers), `square-api-lib-marketing-engine`, `square-api-lib-qrscanner` and `square-api-lib-get-square-orders`. When a Lambda first starts using a shared layer, attach the layer **before** deploying that Lambda's new code -- the code imports the package at load time and fails without it.
+The consumers are the functions with `USES_SHARED_LAYER="true"` in `lib/repo-config.sh`. Attaching the layer to a function that doesn't need the change is harmless, but test environments get every function rebuilt anyway (`bootstrap.sh up`). When a function first starts importing a shared package, attach the layer **before** deploying its new code: the code imports the package at load time and fails without it.
 
 ## Example 5: stand up a second environment to test something bigger
 

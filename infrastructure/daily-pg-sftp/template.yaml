@@ -8,6 +8,9 @@ Description: >
   unless you intend to send it fabricated data for real.
 
 Parameters:
+  SharedLayerArn:
+    Type: String
+    Description: LayerVersion ARN for this environment's indietixShared layer (sms-utils, ticket-pdf-lib, square-api-lib, db-tls; published by bootstrap.sh before this stack deploys)
   EnvPrefix:
     Type: String
     Default: indietix-sandbox
@@ -34,6 +37,7 @@ Resources:
       MemorySize: 512  # matches production
       Layers:
         - !Ref DailyPgSftpLayer
+        - !Ref SharedLayerArn
       VpcConfig:
         SecurityGroupIds:
           - !ImportValue

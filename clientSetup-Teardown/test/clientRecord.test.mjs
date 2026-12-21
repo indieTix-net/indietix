@@ -137,9 +137,21 @@ test('insertClientRecord: square_merchant_id and env_type from a managed webhook
   assert.equal(config.SQUARE_AUTH_MODE, undefined, 'still a personal-token venue, not OAuth');
 });
 
-test('insertClientRecord: without them, ENV_TYPE stays "dev" and no SQUARE_MERCHANT_ID is set (unchanged default)', async () => {
+test('insertClientRecord: without them, no SQUARE_MERCHANT_ID is set', async () => {
   await insertClientRecord(dbConfig, DB_NAME, clientData({ username: 'CLIENTDEFAULTENV' }));
   const config = await configFor('CLIENTDEFAULTENV');
-  assert.equal(config.ENV_TYPE, 'dev');
   assert.equal(config.SQUARE_MERCHANT_ID, undefined);
+});
+
+// Security review 2026-12, finding 11: signatures are checked from day one
+// whenever there's a key and webhook URL to check against.
+test('insertClientRecord: ENV_TYPE is "prod" with a signature key and webhook URL, "dev" without either', async () => {
+  await insertClientRecord(dbConfig, DB_NAME, clientData({ username: 'CLIENTCANVERIFY', square_webhook_url: 'https://hooks.example.com/webhook/square' }));
+  assert.equal((await configFor('CLIENTCANVERIFY')).ENV_TYPE, 'prod');
+  await insertClientRecord(dbConfig, DB_NAME, clientData({ username: 'CLIENTNOURL' }));
+  assert.equal((await configFor('CLIENTNOURL')).ENV_TYPE, 'dev', 'no webhook URL yet: checking would refuse every order');
+  await insertClientRecord(dbConfig, DB_NAME, clientData({ username: 'CLIENTNOKEY', square_signature_key: '', square_webhook_url: 'https://hooks.example.com/webhook/square' }));
+  assert.equal((await configFor('CLIENTNOKEY')).ENV_TYPE, 'dev');
+  await insertClientRecord(dbConfig, DB_NAME, clientData({ username: 'CLIENTEXPLICIT', env_type: 'dev', square_webhook_url: 'https://hooks.example.com/webhook/square' }));
+  assert.equal((await configFor('CLIENTEXPLICIT')).ENV_TYPE, 'dev', 'an explicit env_type wins');
 });

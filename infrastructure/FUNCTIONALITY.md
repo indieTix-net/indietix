@@ -104,7 +104,7 @@ A small, documented REST API (`/v1`) lets the tools around a venue work with its
 ## Customer-facing pages
 
 - **SMS opt-in** — the page a customer lands on after choosing to get their ticket by text instead of email.
-- **Unsubscribe / email list signup** — standard list-management pages for marketing email, separate from the transactional ticket emails every buyer gets regardless.
+- **Unsubscribe / email list signup** — standard list-management pages for marketing email, separate from the transactional ticket emails every buyer gets regardless. Signups are confirmed by email (double opt-in) before an address is added or re-added.
 - **Status page** (`status.html`) — shows customers and staff whether each part of IndieTix (ticket sales, the box office pages and door scanning, text messages, nightly reports and so on) is working, driven by the same alarms that email the operator. It never shows alarm names or details.
 - **The venue's own web address** — each venue can pick `<name>.<domain>` (for example `yourvenue.indietix.net`) in Client Settings or at signup. Its login page fills in the venue's Client ID, and its privacy and terms pages show that venue's own details.
 

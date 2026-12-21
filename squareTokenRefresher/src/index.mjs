@@ -27,6 +27,9 @@ import {
 } from '@aws-sdk/client-secrets-manager';
 import { SESClient, SendRawEmailCommand } from '@aws-sdk/client-ses';
 import * as squareApi from 'square-api-lib';
+// Database TLS (Aurora's certificate checked): the shared db-tls package
+// (security review 2026-12, finding 10).
+import { databaseSsl } from 'db-tls';
 
 const REFRESH_SECRET_PREFIX = 'indieTix/square/clients/';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -73,7 +76,7 @@ export async function connectVenue(clientId, secrets = secretsClient) {
     database: clientId,
     user: creds.username,
     password: creds.password,
-    ssl: creds.ssl === 'true' ? { rejectUnauthorized: false } : false,
+    ssl: databaseSsl(creds),
     // An auto-paused Aurora takes ~15s to resume on the first connection.
     connectionTimeoutMillis: 20000
   });

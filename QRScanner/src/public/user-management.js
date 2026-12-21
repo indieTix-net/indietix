@@ -130,7 +130,7 @@ document.addEventListener('DOMContentLoaded', function() {
             
             return `
                 <tr>
-                    <td>${user.ID}</td>
+                    <td>${escapeHtml(String(user.ID))}</td>
                     <td>${escapeHtml(user.Username)}</td>
                     <td>${escapeHtml(user.Email)}</td>
                     <td>${user.FirstName ? escapeHtml(user.FirstName) : '-'}</td>
@@ -142,8 +142,8 @@ document.addEventListener('DOMContentLoaded', function() {
                     <td>${permissions.admin ? yesBadge : noBadge}</td>
                     <td>${filterSummary}</td>
                     <td>
-                        <button class="action-btn edit-btn" onclick="editUser(${user.ID})">Edit</button>
-                        <button class="action-btn delete-btn" onclick="deleteUser(${user.ID}, '${escapeHtml(user.Username)}')">Delete</button>
+                        <button class="action-btn edit-btn" onclick="editUser(${Number(user.ID)})">Edit</button>
+                        <button class="action-btn delete-btn" onclick="deleteUser(${Number(user.ID)}, ${escapeHtml(JSON.stringify(String(user.Username ?? '')))})">Delete</button>
                     </td>
                 </tr>
             `;
@@ -428,12 +428,7 @@ document.addEventListener('DOMContentLoaded', function() {
      * Escape HTML to prevent XSS
      */
     function escapeHtml(text) {
-        if (!text) return '';
-        const div = document.createElement('div');
-        div.textContent = text;
-        // innerHTML leaves quotes alone; escape them so the result is also
-        // safe inside an attribute value (value="...")
-        return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        return window.escapeHtml(text); // shared helper in auth-helper.js (quotes too)
     }
     
     // Make functions globally accessible for onclick handlers

@@ -33,4 +33,4 @@ No binary PDF fixtures are committed — tests build a blank template at the rea
 
 ## Using this as a Lambda layer
 
-Same `deploy-layer`/`attach-layer` pattern the platform already uses for dependency layers (see `infrastructure/DEPLOY.md`). Package `src/` + `node_modules/` (minus devDependencies) as the layer content, attach it to the consuming function, then import from the layer's mount path at runtime (`/opt/nodejs/...` on Node.js Lambdas).
+It ships in the shared `indietixShared` layer with the other shared packages; see `shared-layer/README.md`. `@aws-sdk/client-s3` is a peer dependency: it comes from the consuming function's own layer.

@@ -56,10 +56,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // Escape HTML to prevent XSS (same approach as reports.js).
     function escapeHtml(text) {
-        if (text === null || text === undefined) return '';
-        const div = document.createElement('div');
-        div.textContent = String(text);
-        return div.innerHTML;
+        return window.escapeHtml(text); // shared helper in auth-helper.js (quotes too)
     }
 
     // Stable identity for a showing.

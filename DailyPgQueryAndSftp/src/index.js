@@ -7,6 +7,9 @@ const { SESClient, SendRawEmailCommand } = require('@aws-sdk/client-ses');
 const fs = require('fs').promises;
 const path = require('path');
 const os = require('os');
+// Database TLS (Aurora's certificate checked): the shared db-tls package
+// (security review 2026-12, finding 10).
+const { databaseSsl } = require('db-tls');
 
 // Initialize AWS clients
 const s3Client = new S3Client({ region: process.env.AWS_REGION || 'us-east-2' });
@@ -571,7 +574,7 @@ exports.handler = async (event, context) => {
       port: parseInt(dbCredentials.port || '5432'),
       user: dbCredentials.username,
       password: dbCredentials.password,
-      ssl: dbCredentials.ssl === 'true' ? { rejectUnauthorized: false } : false,
+      ssl: databaseSsl(dbCredentials),
       // 20s, not 10s: an Aurora cluster allowed to auto-pause (sandbox,
       // AuroraMinCapacity 0) takes ~15s to resume on the first connection.
       connectionTimeoutMillis: 20000,

@@ -1,0 +1,374 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  IndieTix production: one narrow IAM role per Lambda function (security
+  review 2026-12, finding 5). Today QRScanner and getSquareOrders share
+  Ticketing-role-fn9tihfz (full S3, SES and SNS, and every secret in
+  us-east-2, the database superuser and support-inbox keys included), and
+  five functions share lambda-pg-sftp-execution-role (SecretsManagerReadWrite,
+  AmazonS3FullAccess). Each role here allows only what that function's code
+  calls, matching the bootstrap templates that test environments already run
+  on, with production's own bucket and secret names.
+
+  Creating this stack changes nothing: the roles sit unused until a function
+  is switched to one (aws lambda update-function-configuration --role ...),
+  one function at a time on a quiet weekday, with the old role kept as the
+  revert. Steps: README.md beside this file.
+
+Parameters:
+  VenueBucketPrefix:
+    Type: String
+    Default: indietix-
+    Description: S3_BUCKET_PREFIX; venue buckets are <prefix><clientid>, reports <prefix><clientid>-bdor
+  StaticSiteBucket:
+    Type: String
+    Default: qr-scanner-website-assets
+  WebhookQueueName:
+    Type: String
+    Default: webhook_square_processing.fifo
+  SetupFunctionName:
+    Type: String
+    Default: clientSetup_Teardown
+
+Resources:
+  # ---------------------------------------------------------------------
+  # QRScanner: the API and staff pages
+  # ---------------------------------------------------------------------
+  QRScannerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: indietix-prod-qrscanner
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+        - arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess # tracing is Active on QRScanner
+      Policies:
+        - PolicyName: qrscanner
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: VenueDatabaseSecrets
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:indieTix/rds/clients/*"
+                  - !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:indieTix/square/app/*"
+              - Sid: ConnectSquareRefreshTokens
+                Effect: Allow
+                Action: [secretsmanager:CreateSecret, secretsmanager:PutSecretValue]
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:indieTix/square/clients/*"
+              - Sid: VenueDiscovery # names only; ListSecrets has no resource-level scope
+                Effect: Allow
+                Action: secretsmanager:ListSecrets
+                Resource: '*'
+              - Sid: VenueBuckets
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:ListBucket, s3:GetBucketCors, s3:PutBucketCors]
+                Resource:
+                  - !Sub "arn:aws:s3:::${VenueBucketPrefix}*"
+                  - !Sub "arn:aws:s3:::${VenueBucketPrefix}*/*"
+              - Sid: StaticSite # logos, venue web addresses, event pages
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:ListBucket]
+                Resource:
+                  - !Sub "arn:aws:s3:::${StaticSiteBucket}"
+                  - !Sub "arn:aws:s3:::${StaticSiteBucket}/*"
+              - Sid: Email
+                Effect: Allow
+                Action: ses:SendRawEmail
+                Resource: '*'
+              - Sid: Texts
+                Effect: Allow
+                Action: [sms-voice:SendTextMessage, sms-voice:DescribePhoneNumbers]
+                Resource: '*'
+              - Sid: StatusPage
+                Effect: Allow
+                Action: cloudwatch:DescribeAlarms
+                Resource: '*'
+              - Sid: HostedSignupOnboarding
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${SetupFunctionName}"
+              - Sid: NeverTheDatabaseSuperuser
+                Effect: Deny
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:indieTix/rds/clients/indietix/*"
+              - Sid: NeverThePlatformBuckets # they match the venue-bucket prefix
+                Effect: Deny
+                Action: s3:*
+                Resource:
+                  - !Sub "arn:aws:s3:::indietix-prod-cloudtrail-${AWS::AccountId}"
+                  - !Sub "arn:aws:s3:::indietix-prod-cloudtrail-${AWS::AccountId}/*"
+                  - arn:aws:s3:::indietix-net-inbound-mail
+                  - arn:aws:s3:::indietix-net-inbound-mail/*
+
+  # ---------------------------------------------------------------------
+  # getSquareOrders: Square orders -> tickets
+  # ---------------------------------------------------------------------
+  GetSquareOrdersRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: indietix-prod-get-square-orders
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: get-square-orders
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: VenueDatabaseSecrets
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:indieTix/rds/clients/*"
+              - Sid: WebhookQueue
+                Effect: Allow
+                Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
+                Resource: !Sub "arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:${WebhookQueueName}"
+              - Sid: VenueBuckets # ticket templates in, ticket PDFs out
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:ListBucket]
+                Resource:
+                  - !Sub "arn:aws:s3:::${VenueBucketPrefix}*"
+                  - !Sub "arn:aws:s3:::${VenueBucketPrefix}*/*"
+              - Sid: Email
+                Effect: Allow
+                Action: ses:SendRawEmail
+                Resource: '*'
+              - Sid: Texts
+                Effect: Allow
+                Action: [sms-voice:SendTextMessage, sms-voice:DescribePhoneNumbers]
+                Resource: '*'
+              - Sid: NeverTheDatabaseSuperuser
+                Effect: Deny
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:indieTix/rds/clients/indietix/*"
+              - Sid: NeverThePlatformBuckets # they match the venue-bucket prefix
+                Effect: Deny
+                Action: s3:*
+                Resource:
+                  - !Sub "arn:aws:s3:::indietix-prod-cloudtrail-${AWS::AccountId}"
+                  - !Sub "arn:aws:s3:::indietix-prod-cloudtrail-${AWS::AccountId}/*"
+                  - arn:aws:s3:::indietix-net-inbound-mail
+                  - arn:aws:s3:::indietix-net-inbound-mail/*
+
+  # ---------------------------------------------------------------------
+  # marketingEngine: scheduled posts and marketing email
+  # ---------------------------------------------------------------------
+  MarketingEngineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: indietix-prod-marketing-engine
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: marketing-engine
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: DatabaseSecrets # includes the superuser login it lists venues with
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:indieTix/rds/clients/*"
+              - Sid: VenueBuckets # images fitted for Instagram
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:ListBucket]
+                Resource:
+                  - !Sub "arn:aws:s3:::${VenueBucketPrefix}*"
+                  - !Sub "arn:aws:s3:::${VenueBucketPrefix}*/*"
+              - Sid: Email
+                Effect: Allow
+                Action: ses:SendRawEmail
+                Resource: '*'
+              - Sid: NeverThePlatformBuckets # they match the venue-bucket prefix
+                Effect: Deny
+                Action: s3:*
+                Resource:
+                  - !Sub "arn:aws:s3:::indietix-prod-cloudtrail-${AWS::AccountId}"
+                  - !Sub "arn:aws:s3:::indietix-prod-cloudtrail-${AWS::AccountId}/*"
+                  - arn:aws:s3:::indietix-net-inbound-mail
+                  - arn:aws:s3:::indietix-net-inbound-mail/*
+
+  # ---------------------------------------------------------------------
+  # DailyPgQueryAndSftp: nightly box-office files
+  # ---------------------------------------------------------------------
+  DailyReportsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: indietix-prod-daily-reports
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: daily-reports
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: DatabaseSecrets # includes the superuser login it lists venues with
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:indieTix/rds/clients/*"
+              - Sid: ReportBuckets
+                Effect: Allow
+                Action: [s3:PutObject, s3:PutObjectAcl, s3:ListBucket]
+                Resource:
+                  - !Sub "arn:aws:s3:::${VenueBucketPrefix}*-bdor"
+                  - !Sub "arn:aws:s3:::${VenueBucketPrefix}*-bdor/*"
+              - Sid: FailureEmail
+                Effect: Allow
+                Action: ses:SendRawEmail
+                Resource: '*'
+
+  # ---------------------------------------------------------------------
+  # expireQRCodeSquareModifiers: the 30-minute cleanup job
+  # ---------------------------------------------------------------------
+  CleanupJobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: indietix-prod-cleanup-job
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: cleanup-job
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: DatabaseSecrets # includes the superuser login it lists venues with
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:indieTix/rds/clients/*"
+              - Sid: ShowtimeDifferenceEmail
+                Effect: Allow
+                Action: ses:SendRawEmail
+                Resource: '*'
+
+  # ---------------------------------------------------------------------
+  # clientReporting
+  # ---------------------------------------------------------------------
+  ClientReportingRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: indietix-prod-client-reporting
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: client-reporting
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: DatabaseSecrets
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:indieTix/rds/clients/*"
+
+  # ---------------------------------------------------------------------
+  # clientSetup_Teardown: onboarding and offboarding
+  # ---------------------------------------------------------------------
+  ClientSetupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: indietix-prod-client-setup
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: client-setup
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: VenueDatabaseSecrets # reads the superuser login; creates/deletes each venue's
+                Effect: Allow
+                Action: [secretsmanager:GetSecretValue, secretsmanager:CreateSecret, secretsmanager:DeleteSecret]
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:indieTix/rds/clients/*"
+              - Sid: ConnectSquareRefreshTokens
+                Effect: Allow
+                Action: secretsmanager:DeleteSecret
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:indieTix/square/clients/*"
+              - Sid: VenueBucketsCreateDelete
+                Effect: Allow
+                Action: [s3:CreateBucket, s3:DeleteBucket, s3:PutBucketPolicy, s3:PutBucketCors, s3:PutBucketPublicAccessBlock]
+                Resource: !Sub "arn:aws:s3:::${VenueBucketPrefix}*"
+              - Sid: VenueBucketObjects # incl. copying ticket templates from indietix-ticket-templates
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:ListBucket]
+                Resource:
+                  - !Sub "arn:aws:s3:::${VenueBucketPrefix}*"
+                  - !Sub "arn:aws:s3:::${VenueBucketPrefix}*/*"
+              - Sid: StaticSiteVenueFolders # removing a venue's logo and web address
+                Effect: Allow
+                Action: [s3:GetObject, s3:DeleteObject, s3:ListBucket]
+                Resource:
+                  - !Sub "arn:aws:s3:::${StaticSiteBucket}"
+                  - !Sub "arn:aws:s3:::${StaticSiteBucket}/*"
+              - Sid: NeverThePlatformBuckets # they match the venue-bucket prefix
+                Effect: Deny
+                Action: s3:*
+                Resource:
+                  - !Sub "arn:aws:s3:::indietix-prod-cloudtrail-${AWS::AccountId}"
+                  - !Sub "arn:aws:s3:::indietix-prod-cloudtrail-${AWS::AccountId}/*"
+                  - arn:aws:s3:::indietix-net-inbound-mail
+                  - arn:aws:s3:::indietix-net-inbound-mail/*
+
+  # ---------------------------------------------------------------------
+  # textingOpt_In-Opt_Out keeps its own, already narrow role
+  # (textingOpt_In-Opt_Out-role-7z9dfz6l). This only adds the superuser
+  # deny to it, as a separate policy that can be attached and removed.
+  # ---------------------------------------------------------------------
+  TextingDenySuperuserPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: indietix-prod-deny-db-superuser-secret
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: NeverTheDatabaseSuperuser
+            Effect: Deny
+            Action: secretsmanager:GetSecretValue
+            Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:indieTix/rds/clients/indietix/*"
+
+Outputs:
+  QRScannerRoleArn: { Value: !GetAtt QRScannerRole.Arn }
+  GetSquareOrdersRoleArn: { Value: !GetAtt GetSquareOrdersRole.Arn }
+  MarketingEngineRoleArn: { Value: !GetAtt MarketingEngineRole.Arn }
+  DailyReportsRoleArn: { Value: !GetAtt DailyReportsRole.Arn }
+  CleanupJobRoleArn: { Value: !GetAtt CleanupJobRole.Arn }
+  ClientReportingRoleArn: { Value: !GetAtt ClientReportingRole.Arn }
+  ClientSetupRoleArn: { Value: !GetAtt ClientSetupRole.Arn }
+  DenySuperuserPolicyArn: { Value: !Ref TextingDenySuperuserPolicy }

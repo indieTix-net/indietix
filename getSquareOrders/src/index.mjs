@@ -28,6 +28,9 @@ import { sendSms, buildMessageBody, normalizeToE164 } from 'sms-utils';
 import { generateQRCode, renderTicketPdf, fetchPdfFromS3, savePdfToS3 } from 'ticket-pdf-lib';
 import * as squareApi from 'square-api-lib';
 import { lookupShowings, enforceCapacity } from './native-events.mjs';
+// Database TLS (Aurora's certificate checked): the shared db-tls package
+// (security review 2026-12, finding 10).
+import { databaseSsl } from 'db-tls';
 
 const { Pool } = pg;
 
@@ -88,7 +91,7 @@ async function getClientPoolWithSecrets(clientId) {
       database: clientId, // Database name is the clientId
       user: dbCredentials.username,
       password: dbCredentials.password,
-      ssl: dbCredentials.ssl === 'true' ? { rejectUnauthorized: false } : false,
+      ssl: databaseSsl(dbCredentials),
       // Set a shorter idle timeout for Lambda environment
       idleTimeoutMillis: 10000,
       // Set reasonable pool limits for Lambda

@@ -1,5 +1,6 @@
 // models/Order.mjs
 import { Sequelize, DataTypes } from 'sequelize';
+import { databaseSsl } from 'db-tls';
 
 // Define the Order model to match your existing PostgreSQL schema
 const defineOrderModel = (sequelize) => {
@@ -98,7 +99,7 @@ const initializeModelForClient = async (clientDbName, dbCredentials) => {
       password: dbCredentials.password,
       dialect: 'postgres',
       dialectOptions: {
-        ssl: dbCredentials.ssl === 'true' ? { rejectUnauthorized: false } : false
+        ssl: databaseSsl(dbCredentials)
       },
       logging: false
     });

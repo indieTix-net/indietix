@@ -127,6 +127,11 @@ build_layer_zip() {
     return 1
   fi
 
+  if [ "$LAYER_SHARED" = "true" ]; then
+    build_shared_layer_zip "$repo"
+    return
+  fi
+
   echo "Rebuilding layer '$LAYER_NAME' from $LAYER_PKG_DIR (prod deps only, linux/x64/glibc)..." >&2
   local clean="$STAGING/layer-clean-$repo"
   rm -rf "$clean"; mkdir -p "$clean"
@@ -172,5 +177,55 @@ build_layer_zip() {
   echo "Layer zip built: $layer_zip" >&2
   unzip -l "$layer_zip" | tail -3 >&2
 
+  echo "$layer_zip"
+}
+
+# build_shared_layer_zip <repo> -- the combined indietixShared layer: every
+# package listed in shared-layer/package.json ("indietixLayer.packages"),
+# each at nodejs/node_modules/<package> with its OWN dependencies nested
+# inside it (node_modules/<package>/node_modules), installed from its own
+# lockfile. Peer dependencies (ticket-pdf-lib's @aws-sdk/client-s3) still
+# come from the function's own layer: module lookup continues upward from
+# node_modules/<package> into /opt/nodejs/node_modules.
+# Only the package names sit at the layer's top level, so nothing
+# in this layer can overwrite, or be overwritten by, a function's own layer
+# (layer order once crashed QRScanner, 2026-11-24). Echoes the zip path.
+build_shared_layer_zip() {
+  local repo="$1"
+  local packages
+  packages=$(node -p "require('$LAYER_PKG_DIR/package.json').indietixLayer.packages.join(' ')") || return 1
+  echo "Building layer '$LAYER_NAME' from: $packages" >&2
+
+  local final="$STAGING/layer-final-$repo"
+  rm -rf "$final"; mkdir -p "$final/nodejs/node_modules"
+  local pkg dir
+  for pkg in $packages; do
+    if [ ! -f "$ROOT/$pkg/package.json" ] || [ ! -d "$ROOT/$pkg/src" ]; then
+      echo "ERROR: shared package '$pkg' not found at $ROOT/$pkg" >&2
+      return 1
+    fi
+    dir="$final/nodejs/node_modules/$pkg"
+    mkdir -p "$dir"
+    cp "$ROOT/$pkg/package.json" "$dir/"
+    [ -f "$ROOT/$pkg/LICENSE" ] && cp "$ROOT/$pkg/LICENSE" "$dir/"
+    cp -R "$ROOT/$pkg/src" "$dir/src"
+    if node -e "process.exit(Object.keys(require('$ROOT/$pkg/package.json').dependencies || {}).length ? 0 : 1)"; then
+      if [ -f "$ROOT/$pkg/package-lock.json" ]; then
+        cp "$ROOT/$pkg/package-lock.json" "$dir/"
+        ( cd "$dir" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund --os=linux --cpu=x64 --libc=glibc >&2 ) || return 1
+        rm -f "$dir/package-lock.json"
+      else
+        ( cd "$dir" && npm install --omit=dev --ignore-scripts --no-audit --no-fund --os=linux --cpu=x64 --libc=glibc >&2 ) || return 1
+      fi
+    fi
+  done
+  # npm leaves empty scope folders behind for skipped dev packages.
+  find "$final" -type d -empty -delete
+
+  local layer_zip="$STAGING/${repo}-layer.zip"
+  rm -f "$layer_zip"
+  ( cd "$final" && zip -r -q -X "$layer_zip" nodejs >&2 )
+  echo "Layer zip built: $layer_zip" >&2
+  unzip -l "$layer_zip" | tail -1 >&2
   echo "$layer_zip"
 }

@@ -1,6 +1,6 @@
 // index.mjs - ES Modules version of the Lambda handler
 import serverless from 'serverless-http';
-import app, { rebuildAllEventPages, syncAllMemberships } from './app.mjs';
+import app, { rebuildAllEventPages, syncAllMemberships, withVenueConfigStore } from './app.mjs';
 
 const http = serverless(app);
 
@@ -9,7 +9,8 @@ const http = serverless(app);
 // PUBLIC EVENT PAGES in app.mjs) and {"indietixTask": "sync-memberships"}
 // every 15 minutes (MEMBERSHIP SQUARE SYNC); everything else is a web request.
 export const handler = async (event, context) => {
-  if (event && event.indietixTask === 'rebuild-event-pages') return rebuildAllEventPages();
-  if (event && event.indietixTask === 'sync-memberships') return syncAllMemberships();
+  // Scheduled runs get their own venue-settings store, like web requests
+  if (event && event.indietixTask === 'rebuild-event-pages') return withVenueConfigStore(() => rebuildAllEventPages());
+  if (event && event.indietixTask === 'sync-memberships') return withVenueConfigStore(() => syncAllMemberships());
   return http(event, context);
 };

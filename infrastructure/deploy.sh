@@ -78,6 +78,10 @@ read-only.
                                 decides which copy of a shared file wins).
                                 If the new layer drops a package the live
                                 code still imports, deploy the code first.
+                                Shared layer: 'deploy-layer shared-layer'
+                                once, then 'attach-layer shared-layer-<repo>'
+                                per function (replaces the old smsUtils/
+                                ticketPdfLib/squareApiLib layers).
 
   static-diff                  Show which QRScanner/src/public files differ
                                 from what's actually live in S3.
@@ -430,17 +434,32 @@ cmd_attach_layer() {
   # let square-api-lib/sms-utils/ticket-pdf-lib overwrite its newer AWS SDK
   # internals with older copies, and QRScanner crashed at startup
   # (2026-11-24). A function with no copy of the layer yet gets it last.
-  local current layers=() a found=""
+  local current layers=() a found="" old
   current=$(aws lambda get-function-configuration --function-name "$AWS_FN" \
     --query 'Layers[].Arn' --output text)
   for a in $current; do
     if [[ "$a" == *":layer:${LAYER_NAME}:"* ]]; then
-      layers+=("$layer_arn"); found=1
-    else
-      layers+=("$a")
+      [ -z "$found" ] && layers+=("$layer_arn"); found=1
+      continue
     fi
+    # The shared layer replaces the one-package layers (OLD_SHARED_LAYERS):
+    # it takes the first one's slot and the rest are dropped.
+    if [ "$LAYER_SHARED" = "true" ]; then
+      for old in $OLD_SHARED_LAYERS; do
+        if [[ "$a" == *":layer:${old}:"* ]]; then
+          [ -z "$found" ] && layers+=("$layer_arn"); found=1
+          continue 2
+        fi
+      done
+    fi
+    layers+=("$a")
   done
-  [ -z "$found" ] && layers+=("$layer_arn")
+  # Not attached yet: the shared layer goes first (its packages' own
+  # dependencies are nested inside them, so it can't clash with anything);
+  # any other layer goes last.
+  if [ -z "$found" ]; then
+    if [ "$LAYER_SHARED" = "true" ]; then layers=("$layer_arn" "${layers[@]+"${layers[@]}"}"); else layers+=("$layer_arn"); fi
+  fi
 
   echo "Attaching $layer_arn to $AWS_FN"
   echo "Layer order: ${layers[*]}"
@@ -471,8 +490,24 @@ cmd_status() {
   echo "(flags any function not running its layer's latest published version --"
   echo " this is exactly the mistake we caught by hand with QRScanner v13 vs v14)"
   echo
+  local shared_latest
+  shared_latest=$(aws lambda list-layer-versions --layer-name indietixShared --no-paginate \
+    --query 'LayerVersions[0].Version' --output text 2>/dev/null)
   for repo in $ALL_REPOS; do
     load_config "$repo"
+    if [ "$USES_SHARED_LAYER" = "true" ]; then
+      local shared_attached
+      shared_attached=$(aws lambda get-function-configuration --function-name "$AWS_FN" \
+        --query "Layers[?contains(Arn, ':layer:indietixShared:')].Arn | [0]" --output text)
+      shared_attached="${shared_attached##*:}"
+      if [ "$shared_attached" = "None" ] || [ -z "$shared_attached" ]; then
+        echo "TODO  $AWS_FN -- shared layer 'indietixShared' not attached (attach-layer shared-layer-$repo)"
+      elif [ "$shared_attached" = "$shared_latest" ]; then
+        echo "OK    $AWS_FN -- layer 'indietixShared' v$shared_attached (latest)"
+      else
+        echo "STALE $AWS_FN -- running 'indietixShared' v$shared_attached, but v$shared_latest exists and is NOT attached"
+      fi
+    fi
     [ -z "$LAYER_NAME" ] && continue
     local attached_arn attached_version latest_version
     attached_arn=$(aws lambda get-function-configuration --function-name "$AWS_FN" \
