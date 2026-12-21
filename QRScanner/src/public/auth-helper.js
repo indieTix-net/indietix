@@ -204,12 +204,16 @@ class AuthHelper {
         window.fetch = async (...args) => {
             const response = await originalFetch(...args);
             
-            // If we get 401/403, check if it's due to expired token
-            if ((response.status === 401 || response.status === 403) && 
-                args[0].includes(this.API_URL)) {
-                
+            // 401 from the API always means the login isn't accepted any more
+            // (expired, or refused by the server, e.g. "Your login has changed"
+            // after a password change or release), so go to the login page.
+            // 403 is a permission answer: only log out if the token has expired.
+            const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+            if (url.includes(this.API_URL)) {
                 const token = this.getToken();
-                if (!token || this.isTokenExpired(token)) {
+                if (response.status === 401) {
+                    this.logout('Login no longer accepted');
+                } else if (response.status === 403 && (!token || this.isTokenExpired(token))) {
                     this.logout('Authentication failed');
                 }
             }
